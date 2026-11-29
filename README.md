@@ -107,6 +107,12 @@ streaming endpoints. See `docs/API.md`.
 - ARM64 (`arm64-v8a`) is the only packaged native core target.
 - The core streams one 64 KiB SMB READ at a time; some NAS servers close the
   session on larger READs. Each HTTP range is capped to keep the stream alive.
+- Large ranges are split into concurrent windows, each fetched over its own
+  SMB session and written to the client in order. `config.tsv` key
+  `parallel_ranges` controls the window count: unset/0 defaults to 2, `1`
+  disables it, `4` and `8` are also supported. With an optimised (-O2) core
+  on a Wi‑Fi NAS link, a 4 MiB range averaged 2.81 s sequentially, 1.02 s
+  with 2 workers, and 0.96 s with 4 workers.
 - WebDAV over HTTPS is not implemented yet.
 - Files with very large embedded attachments (e.g. tens of MB of subtitle
   fonts) take proportionally longer to open over a slow network.

@@ -13,6 +13,7 @@ import ../../../networking/bnet/bnet_smb/smb.bend as B
 import ../../../networking/bnet/bnet_smb/smb1.bend as S1
 import ./ftp.bend as F
 import ./dav.bend as D
+import ./parallel.bend as P
 
 def Err() -> Type:
   U32 & String
@@ -831,10 +832,15 @@ def job_eat(a: String, b: String, c: String, d: String, e: String, f: String, g:
         conn : Result<&1, &1, U32 & String, B.Smb> <- B.smb_connect(host, port, user, pass, domain)
         smb_stream_conn(s, conn, host, port, share, path, user, pass, domain, uri, head, v1, kbps, st, key)
 
-@unsafe def smb_stream_conn(s: Socket, conn: Result<&1, &1, U32 & String, B.Smb>, +host: String, +port: U32, +share: String, path: String, user: String, pass: String, domain: String, uri: String, head: String, v1: Bool, +kbps: U32, st: N.Hold, key: String) -> IO(Maybe<&1, B.Smb>):
+@unsafe def smb_stream_conn(s: Socket, conn: Result<&1, &1, U32 & String, B.Smb>, +host: String, +port: U32, +share: String, +path: String, user: String, pass: String, domain: String, uri: String, head: String, v1: Bool, +kbps: U32, st: N.Hold, key: String) -> IO(Maybe<&1, B.Smb>):
   match conn:
     case Done{smb}:
       do IO<Maybe<&1, B.Smb>>:
+        # Parallel workers open their own sessions; hand them the connection
+        # details here, where they are still in scope. The hub serializes
+        # streams, so one file is safe.
+        +ctx : String = host ++ "\t" ++ U.show_u32(port) ++ "\t" ++ share ++ "\t" ++ path ++ "\t" ++ user ++ "\t" ++ pass ++ "\t" ++ domain
+        z : Unit <- S.write_file("parallel_ctx.tsv", ctx)
         tr : B.Smb & Result<&1, &1, U32 & String, Unit> <- B.smb_tree(smb, host, share)
         smb_stream_tree(s, tr, path, uri, head, kbps, st, key)
     case Fail{e}:
@@ -945,6 +951,57 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
       +end : U32 = U32.add(slo, cap)
       Bool.pick(N.Win, big, N.W{slo, shi, end, 0}, N.W{slo, shi, elo, ehi})
 
+# --- Optional parallel window fetch ----------------------------------------
+# config.tsv "parallel_ranges\tN" enables N concurrent SMB sessions. 0 or 1
+# keeps the original single-session path.
+
+@unsafe def wparallel_drop(m: B.Smb & Result<&1, &1, U32 & String, Unit>) -> IO(Unit):
+  (smb, r) = m
+  match r:
+    case Fail{e}:
+      B.smb_disconnect(smb)
+    case Done{u}:
+      B.smb_disconnect(smb)
+
+@unsafe def wparallel(c: Socket, smb: B.Smb, fid: List<&2, U32>, +slo: U32, +elo: U32, +nw: U32) -> IO(Maybe<&1, B.Smb>):
+  do IO<Maybe<&1, B.Smb>>:
+    ctx : String <- S.read_file("parallel_ctx.tsv")
+    +fs : List<&2, String> = String.split(ctx, '\t')
+    +host : String = S.nth_str(fs, 0n, "")
+    +port : U32 = U.parse_u32(S.nth_str(fs, 1n, "445"))
+    +share : String = S.nth_str(fs, 2n, "")
+    +path : String = S.nth_str(fs, 3n, "")
+    +user : String = S.nth_str(fs, 4n, "")
+    +pass : String = S.nth_str(fs, 5n, "")
+    +domain : String = S.nth_str(fs, 6n, "")
+    +total : U32 = U32.add(U32.sub(elo, slo), 1)
+    +stride : U32 = U32.div(total, nw)
+    cl : B.Smb & Result<&1, &1, U32 & String, Unit> <- B.smb_close(smb, fid)
+    z : Unit <- wparallel_drop(cl)
+    chs : List<&2, Chan(P.Chunk)> <- P.pspawn(U32.to_nat(nw), slo, stride, total, Nil{}, host, share, path, user, pass, domain, port)
+    z2 : Unit <- P.pwrite(chs, c)
+    IO.pure(Maybe<&1, B.Smb>, None{})
+
+@unsafe def wmatch_yes(w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold, +nw: U32) -> IO(Maybe<&1, B.Smb>):
+  match w:
+    case N.W{+slo, +shi, +elo, +ehi}:
+      wparallel(c, smb, fid, slo, elo, nw)
+
+@unsafe def wmatch_on(on: Bool, w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold, +nw: U32) -> IO(Maybe<&1, B.Smb>):
+  match on:
+    case True{}:
+      wmatch_yes(w, smb, fid, c, p, st, nw)
+    case False{}:
+      smb_stream_win(smb, fid, c, w, p, st)
+
+@unsafe def wmatch(w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+  do IO<Maybe<&1, B.Smb>>:
+    cfg : String <- S.read_file("config.tsv")
+    +raw : U32 = S.cfg_get("parallel_ranges", cfg)
+    # Unset (0) uses two workers. 1 explicitly disables parallelism.
+    +nw : U32 = Bool.pick(U32, U32.is_eq(raw, 0), 2, raw)
+    wmatch_on(U32.is_ge(nw, 2), w, smb, fid, c, p, st, nw)
+
 @unsafe def smb_stream_head_uri(us: String & String, +s: Socket, smb: B.Smb, fid: List<&2, U32>, head: String, +kbps: U32, +max_read: U32, +size_lo: U32, +size_hi: U32, key: String, +boost: U32, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
   (uri_name, uri_keep) = us
   do IO<Maybe<&1, B.Smb>>:
@@ -960,7 +1017,7 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
   (c, r) = m
   match r:
     case Done{u}:
-      smb_stream_win(smb, fid, c, w, p, st)
+      wmatch(w, smb, fid, c, p, st)
     case Fail{e}:
       smb_stream_err(s, smb, (1, "client closed"))
 
