@@ -998,8 +998,8 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
   do IO<Maybe<&1, B.Smb>>:
     cfg : String <- S.read_file("config.tsv")
     +raw : U32 = S.cfg_get("parallel_ranges", cfg)
-    # Unset (0) uses two workers. 1 explicitly disables parallelism.
-    +nw : U32 = Bool.pick(U32, U32.is_eq(raw, 0), 2, raw)
+    # Unset (0) keeps the single-session keep-alive path (fast seeks).
+    +nw : U32 = Bool.pick(U32, U32.is_eq(raw, 0), 1, raw)
     wmatch_on(U32.is_ge(nw, 2), w, smb, fid, c, p, st, nw)
 
 @unsafe def smb_stream_head_uri(us: String & String, +s: Socket, smb: B.Smb, fid: List<&2, U32>, head: String, +kbps: U32, +max_read: U32, +size_lo: U32, +size_hi: U32, key: String, +boost: U32, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
@@ -1009,7 +1009,7 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
     +w : N.Win = cap_win(N.resolve_range(rng, size_lo, size_hi), 4194304)
     # The body task closes this socket when the range ends. keep-alive would
     # make ffmpeg reuse it and the resume seek would get a connection reset.
-    +hd : String = stream_head(resolve_status(rng), content_type(N.name_of(uri_name)), w, size_lo, size_hi, is_partial(rng), False{})
+    +hd : String = stream_head(resolve_status(rng), content_type(N.name_of(uri_name)), w, size_lo, size_hi, is_partial(rng), True{})
     sent : Socket & Result<&1, &1, (U32 & String) & List<&2, U32>, Unit> <- send_head(s, hd)
     smb_stream_head_sent(s, sent, smb, fid, w, Pump{uri_keep, kbps, max_read, size_lo, size_hi, key, boost}, st)
 
@@ -1330,110 +1330,74 @@ def zip_unit(a: Unit, b: Unit) -> Unit:
 # Close the file and hand the live session back. The player opens a new
 # HTTP connection for the next Range, so this socket will not see it.
 @unsafe def smb_fwd_done(smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  do IO<Maybe<&1, B.Smb>>:
-    z : Unit <- IO.print("pre close")
-    cl : B.Smb & Result<&1, &1, U32 & String, Unit> <- B.smb_close(smb, fid)
-    smb_fwd_closed(cl, c, p, st)
-
-@unsafe def smb_fwd_closed(m: B.Smb & Result<&1, &1, U32 & String, Unit>, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  (smb, r) = m
-  # The accept loop is a different task. Stay here so a pipelined Range
-  # on this socket reuses the session, and so a closed socket returns it.
-  match r:
-    case Done{u}:
-      # The player closes its HTTP socket on every seek, so reading another
-      # request here never sees the next Range. Hand the live session back
-      # to the hub and let the next connection create the file again.
-      smb_fwd_handback(smb, c, p, st)
-    case Fail{e}:
-      do IO<Maybe<&1, B.Smb>>:
-        z : Unit <- Socket.close(c)
-        y : Unit <- B.smb_disconnect(smb)
-        sess_none()
+  # Keep the file handle open: on a keep-alive connection the next Range is
+  # a seek of this same file, so only a new offset is needed (VLC's lseek).
+  smb_fwd_handback(smb, fid, c, p, st)
 
 def hand_eat(a: String, b: String, c: String) -> Unit:
   Bool.pick(Unit, String.is_empty(a ++ b ++ c), Unit{}, Unit{})
 
-@unsafe def smb_fwd_handback(smb: B.Smb, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+@unsafe def smb_fwd_handback(smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+  smb_keep(smb, fid, c, p, st)
+
+# Keep-alive stream loop: the next Range on this socket is a seek of the same
+# file, so the SMB session and file handle stay open and only the byte window
+# changes (VLC's smb2_lseek did the same locally).
+
+def pump_uri(p: Pump) -> String:
   match p:
     case Pump{uri, kbps, max_read, size_lo, size_hi, key, boost}:
-      smb_fwd_handback2(smb, c, st, uri, key)
+      uri
 
-@unsafe def smb_fwd_handback2(smb: B.Smb, c: Socket, st: N.Hold, uri: String, key: String) -> IO(Maybe<&1, B.Smb>):
-  match st:
-    case N.Hold{hkey, +opens}:
-      do IO<Maybe<&1, B.Smb>>:
-        z : Unit <- IO.print("sess back " ++ U32.show(opens))
-        y : Unit <- Socket.close(c)
-        w : Unit = hand_eat(uri, key, hkey)
-        sess_some(smb)
-
-@unsafe def smb_keep(smb: B.Smb, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+@unsafe def smb_keep(smb: B.Smb, fid: List<&2, U32>, +c: Socket, +p: Pump, +st: N.Hold) -> IO(Maybe<&1, B.Smb>):
   do IO<Maybe<&1, B.Smb>>:
     nxt : Socket & List<&2, U32> <- H.read_head_go(c, Nil{}, 16n, False{}, 0n, 0n)
-    smb_keep_got(smb, nxt, p, st)
+    smb_keep_got(smb, fid, nxt, p, st)
 
-@unsafe def smb_keep_got(smb: B.Smb, m: Socket & List<&2, U32>, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+@unsafe def smb_keep_got(smb: B.Smb, fid: List<&2, U32>, m: Socket & List<&2, U32>, +p: Pump, +st: N.Hold) -> IO(Maybe<&1, B.Smb>):
   (c, raw) = m
-  # An empty/disconnected read parses to a non-stream request, which closes
-  # the socket and session in smb_keep_stream.
-  smb_keep_req(smb, c, A.parse_req(raw), p, st)
+  smb_keep_req(smb, fid, c, A.parse_req(raw), p, st)
 
-@unsafe def smb_keep_req(smb: B.Smb, c: Socket, req: A.Req, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+@unsafe def smb_keep_req(smb: B.Smb, fid: List<&2, U32>, c: Socket, req: A.Req, +p: Pump, +st: N.Hold) -> IO(Maybe<&1, B.Smb>):
   match req:
     case A.Q{method, path, query, body, head}:
       +uri2 : String = A.param(query, body, "uri", "")
-      smb_keep_stream(String.eq(path, "/api/stream"), smb, c, head, uri2, p, st)
+      +same : Bool = String.eq(pump_uri(p), uri2)
+      smb_keep_stream(same, smb, fid, c, head, p, st)
 
-@unsafe def smb_keep_stream(hit: Bool, smb: B.Smb, c: Socket, head: String, uri2: String, +p: Pump, +st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  match hit:
+@unsafe def smb_keep_closed(m: B.Smb & Result<&1, &1, U32 & String, Unit>, c: Socket) -> IO(Maybe<&1, B.Smb>):
+  (smb, r) = m
+  do IO<Maybe<&1, B.Smb>>:
+    z : Unit <- Socket.close(c)
+    y : Unit <- B.smb_disconnect(smb)
+    sess_none()
+
+@unsafe def smb_keep_close(smb: B.Smb, fid: List<&2, U32>, c: Socket) -> IO(Maybe<&1, B.Smb>):
+  do IO<Maybe<&1, B.Smb>>:
+    cl : B.Smb & Result<&1, &1, U32 & String, Unit> <- B.smb_close(smb, fid)
+    smb_keep_closed(cl, c)
+
+@unsafe def smb_keep_head(smb: B.Smb, fid: List<&2, U32>, c: Socket, m: Socket & Result<&1, &1, (U32 & String) & List<&2, U32>, Unit>, +w: N.Win, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+  (c2, r) = m
+  match r:
+    case Done{u}:
+      smb_stream_win(smb, fid, c2, w, p, st)
+    case Fail{e}:
+      smb_keep_close(smb, fid, c2)
+
+@unsafe def smb_keep_stream(same: Bool, smb: B.Smb, fid: List<&2, U32>, +c: Socket, head: String, +p: Pump, +st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+  match same:
     case False{}:
-      do IO<Maybe<&1, B.Smb>>:
-        y : Unit <- Socket.close(c)
-        sess_some(smb)
+      smb_keep_close(smb, fid, c)
     case True{}:
       match p:
-        case Pump{uri, kbps, max_read, size_lo, size_hi, +key, boost}:
-          smb_keep_taken(N.hold_take(st, key), smb, c, head, uri2, p)
-
-@unsafe def smb_keep_taken(hp: N.Hold & Bool, smb: B.Smb, c: Socket, head: String, uri2: String, p: Pump) -> IO(Maybe<&1, B.Smb>):
-  (st2, reused) = hp
-  smb_keep_reuse(reused, smb, c, head, uri2, p, st2)
-
-@unsafe def smb_keep_path(p: N.Uri) -> String:
-  match p:
-    case N.U{scheme, id, path}:
-      U.url_decode_path(U.utf8(path))
-
-@unsafe def smb_keep_next(uri2: String, p: Pump, smb: B.Smb, c: Socket, head: String, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  match p:
-    case Pump{uri, kbps, max_read, size_lo, size_hi, key, boost}:
-      do IO<Maybe<&1, B.Smb>>:
-        +path : String = smb_keep_path(N.parse_uri(uri2))
-        cr : B.Smb & Result<&1, &1, U32 & String, B.Finfo> <- B.smb_create(smb, path, False{})
-        smb_keep_create(c, cr, head, Pump{uri, kbps, max_read, size_lo, size_hi, key, boost_budget()}, st)
-
-@unsafe def smb_keep_reuse(reused: Bool, smb: B.Smb, c: Socket, head: String, uri2: String, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  match reused:
-    case False{}:
-      do IO<Maybe<&1, B.Smb>>:
-        z : Unit <- Socket.close(c)
-        sess_some(smb)
-    case True{}:
-      do IO<Maybe<&1, B.Smb>>:
-        z : Unit <- IO.print("smb reuse")
-        smb_keep_next(uri2, p, smb, c, head, st)
-
-@unsafe def smb_keep_create(c: Socket, m: B.Smb & Result<&1, &1, U32 & String, B.Finfo>, head: String, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  (smb, r) = m
-  match r:
-    case Fail{e}:
-      smb_stream_err(c, smb, e)
-    case Done{f}:
-      match f:
-        case B.F{+fid, size_lo, size_hi, attrs}:
-          smb_stream_head(c, smb, fid, head, p, st)
-
+        case Pump{uri, kbps, max_read, size_lo, size_hi, key, boost}:
+          do IO<Maybe<&1, B.Smb>>:
+            +rng : N.Rng = N.head_rng(head)
+            +w : N.Win = cap_win(N.resolve_range(rng, size_lo, size_hi), 4194304)
+            +hd : String = stream_head(resolve_status(rng), content_type(N.name_of(uri)), w, size_lo, size_hi, is_partial(rng), True{})
+            sent : Socket & Result<&1, &1, (U32 & String) & List<&2, U32>, Unit> <- send_head(c, hd)
+            smb_keep_head(smb, fid, c, sent, w, p, st)
 @unsafe def smb_stream_err(s: Socket, smb: B.Smb, e: Err()) -> IO(Maybe<&1, B.Smb>):
   do IO<Maybe<&1, B.Smb>>:
     y : Unit <- B.smb_disconnect(smb)
