@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network security policy for bplay.
+
+  Cleartext (HTTP) remains permitted because this is a LAN media player: the
+  local core is reached at http://127.0.0.1, DLNA renderers are HTTP-only by
+  specification, and LAN media shares (SMB/FTP/WebDAV) may be configured over
+  plain HTTP. Android's Network Security Config matches hostnames, not IP
+  ranges or ports, so it cannot restrict cleartext to a private subnet.
+
+  The effective controls are therefore:
+    * a per-install bearer token gating every core API request (core/main.bend)
+    * URL allowlisting for all outbound fetches (data/NetworkSafety.kt)
+    * system-only trust anchors below, so a user-installed CA cannot intercept
+      the HTTPS connections that ARE used (metadata, shader downloads)
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <!-- Developer builds may additionally trust user CAs (e.g. a proxy). -->
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

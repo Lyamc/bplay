@@ -1,0 +1,53 @@
+# Android / Gradle build outputs
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/captures/
+android/app/build/
+android/build/
+**/build/
+*.apk
+*.aab
+*.dex
+*.class
+
+# Generated native core artifacts (produced by build_dev.ps1)
+_tmp/
+android/app/src/main/jniLibs/**/*.so
+
+# Crash logs, traces and other generated text
+*.log
+*.err
+*.out
+hs_err_pid*
+*.pid
+*.hprof
+*.trace
+
+# Runtime/device data (never belongs in source control)
+*.tsv
+*.dat
+credentials.toml
+media_token
+
+# IDE and editor files
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python / tool caches
+__pycache__/
+*.py[cod]
+.venv/
+
+# Compiled binaries from local Bend experiments
+*.exe
+*.dll
+hello_android
