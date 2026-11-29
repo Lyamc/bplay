@@ -131,16 +131,16 @@ def csend(m: Chunk, ch: Chan(Chunk)) -> IO(Unit):
     case Fail{e}:
       IO.pure(Socket & Unit, (c, Unit{}))
 
-@unsafe def pwrite(+chs: List<&2, Chan(Chunk)>, +c: Socket) -> IO(Unit):
+@unsafe def pwrite(+chs: List<&2, Chan(Chunk)>, +c: Socket) -> IO(Socket & Unit):
   match chs:
     case Nil{}:
-      Socket.close(c)
+      IO.pure(Socket & Unit, (c, Unit{}))
     case ch <> rest:
-      do IO<Unit>:
+      do IO<Socket & Unit>:
         r : Socket & Unit <- pdrain(ch, c)
         pwrite_got(r, rest)
 
-@unsafe def pwrite_got(r: Socket & Unit, +rest: List<&2, Chan(Chunk)>) -> IO(Unit):
+@unsafe def pwrite_got(r: Socket & Unit, +rest: List<&2, Chan(Chunk)>) -> IO(Socket & Unit):
   (c, u) = r
   pwrite(rest, c)
 

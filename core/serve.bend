@@ -948,7 +948,11 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
     case N.W{+slo, +shi, +elo, +ehi}:
       +len : U32 = U32.sub(elo, slo)
       +big : Bool = U32.is_le(cap, len)
-      +end : U32 = U32.add(slo, cap)
+      # Window is inclusive: end = start + cap - 1, so Content-Length is
+      # exactly cap and the body ends on a whole 64 KiB READ. An off-by-one
+      # here leaves a 1-byte final READ that the server refuses, so clients
+      # hang waiting for the last byte of Content-Length.
+      +end : U32 = U32.add(slo, U32.sub(cap, 1))
       Bool.pick(N.Win, big, N.W{slo, shi, end, 0}, N.W{slo, shi, elo, ehi})
 
 # --- Optional parallel window fetch ----------------------------------------
@@ -963,7 +967,7 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
     case Done{u}:
       B.smb_disconnect(smb)
 
-@unsafe def wparallel(c: Socket, smb: B.Smb, fid: List<&2, U32>, +slo: U32, +elo: U32, +nw: U32) -> IO(Maybe<&1, B.Smb>):
+@unsafe def wparallel(c: Socket, smb: B.Smb, fid: List<&2, U32>, +slo: U32, +elo: U32, +nw: U32, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
   do IO<Maybe<&1, B.Smb>>:
     ctx : String <- S.read_file("parallel_ctx.tsv")
     +fs : List<&2, String> = String.split(ctx, '\t')
@@ -976,16 +980,20 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
     +domain : String = S.nth_str(fs, 6n, "")
     +total : U32 = U32.add(U32.sub(elo, slo), 1)
     +stride : U32 = U32.div(total, nw)
-    cl : B.Smb & Result<&1, &1, U32 & String, Unit> <- B.smb_close(smb, fid)
-    z : Unit <- wparallel_drop(cl)
+    # Keep the hub's session and file handle alive: after the parallel body,
+    # the next Range on this socket is a seek of the same file (keep-alive).
     chs : List<&2, Chan(P.Chunk)> <- P.pspawn(U32.to_nat(nw), slo, stride, total, Nil{}, host, share, path, user, pass, domain, port)
-    z2 : Unit <- P.pwrite(chs, c)
-    IO.pure(Maybe<&1, B.Smb>, None{})
+    r : Socket & Unit <- P.pwrite(chs, c)
+    wparallel_keep(r, smb, fid, p, st)
+
+@unsafe def wparallel_keep(m: Socket & Unit, smb: B.Smb, fid: List<&2, U32>, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
+  (c, u) = m
+  smb_keep(smb, fid, c, p, st)
 
 @unsafe def wmatch_yes(w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold, +nw: U32) -> IO(Maybe<&1, B.Smb>):
   match w:
     case N.W{+slo, +shi, +elo, +ehi}:
-      wparallel(c, smb, fid, slo, elo, nw)
+      wparallel(c, smb, fid, slo, elo, nw, p, st)
 
 @unsafe def wmatch_on(on: Bool, w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold, +nw: U32) -> IO(Maybe<&1, B.Smb>):
   match on:
@@ -998,8 +1006,9 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
   do IO<Maybe<&1, B.Smb>>:
     cfg : String <- S.read_file("config.tsv")
     +raw : U32 = S.cfg_get("parallel_ranges", cfg)
-    # Unset (0) keeps the single-session keep-alive path (fast seeks).
-    +nw : U32 = Bool.pick(U32, U32.is_eq(raw, 0), 1, raw)
+    # Unset (0) uses two parallel windows for the body, then keeps the same
+    # session and file handle alive for subsequent seeks (VLC-style lseek).
+    +nw : U32 = Bool.pick(U32, U32.is_eq(raw, 0), 2, raw)
     wmatch_on(U32.is_ge(nw, 2), w, smb, fid, c, p, st, nw)
 
 @unsafe def smb_stream_head_uri(us: String & String, +s: Socket, smb: B.Smb, fid: List<&2, U32>, head: String, +kbps: U32, +max_read: U32, +size_lo: U32, +size_hi: U32, key: String, +boost: U32, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
@@ -1368,9 +1377,11 @@ def pump_uri(p: Pump) -> String:
 @unsafe def smb_keep_closed(m: B.Smb & Result<&1, &1, U32 & String, Unit>, c: Socket) -> IO(Maybe<&1, B.Smb>):
   (smb, r) = m
   do IO<Maybe<&1, B.Smb>>:
+    # The client walked away (seek on a new connection). Hand the live
+    # session back to the hub; it must NOT be disconnected here or the new
+    # connection reusing it gets WSAECONNRESET.
     z : Unit <- Socket.close(c)
-    y : Unit <- B.smb_disconnect(smb)
-    sess_none()
+    sess_some(smb)
 
 @unsafe def smb_keep_close(smb: B.Smb, fid: List<&2, U32>, c: Socket) -> IO(Maybe<&1, B.Smb>):
   do IO<Maybe<&1, B.Smb>>:

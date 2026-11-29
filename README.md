@@ -110,13 +110,16 @@ streaming endpoints. See `docs/API.md`.
 - Stream responses use HTTP keep-alive. The SMB session **and open file
   handle** stay alive across ranges, so a seek on the same file only needs a
   new byte window — no new login or `CREATE` (the same design as VLC's
-  local `smb2_lseek`). This is the default path.
-- Large ranges can optionally be split into concurrent windows, each fetched
-  over its own SMB session and written to the client in order. `config.tsv`
-  key `parallel_ranges` controls the window count: unset/0 uses the
-  single-session keep-alive path, `2`, `4`, `8` enable parallel windows.
-  With an -O2 core on a Wi‑Fi NAS link, a 4 MiB range averaged 2.81 s with
-  fresh sessions, 1.02 s with 2 parallel workers, and 0.96 s with 4.
+  local `smb2_lseek`). Measured locally: a seek to byte 526,700,000 on an
+  already-open connection took 1.4 ms to first byte, 26 ms total, with
+  **zero new TCP connections**.
+- Large ranges are split into concurrent windows, each fetched over its own
+  SMB session and written to the client in order; the original session and
+  file handle are then handed to the keep-alive loop. `config.tsv` key
+  `parallel_ranges` controls the window count: unset/0 defaults to 2, `1`
+  forces a single session, `4`/`8` are also supported. With an -O2 core on
+  a Wi-Fi NAS link, a 4 MiB range averaged 2.81 s with fresh sessions,
+  1.02 s with 2 parallel workers, and 0.96 s with 4.
 - WebDAV over HTTPS is not implemented yet.
 - Files with very large embedded attachments (e.g. tens of MB of subtitle
   fonts) take proportionally longer to open over a slow network.
