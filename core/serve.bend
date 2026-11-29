@@ -1392,7 +1392,7 @@ def pump_uri(p: Pump) -> String:
   (c2, r) = m
   match r:
     case Done{u}:
-      smb_stream_win(smb, fid, c2, w, p, st)
+      wmatch(w, smb, fid, c2, p, st)
     case Fail{e}:
       smb_keep_close(smb, fid, c2)
 
