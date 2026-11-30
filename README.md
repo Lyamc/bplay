@@ -26,10 +26,15 @@ seeks are local `smb2_lseek()` calls with no network round trip, and reads are
 demuxer instead of being fetched as HTTP ranges. FTP/WebDAV, previews and
 preflight probes continue to use `/api/stream`.
 
-Measured on device: a 43 MB SMB MP4 reaches `file-loaded` ~291 ms after the
+Measured on device: a 43 MB SMB MP4 reaches `file-loaded` ~265 ms after the
 native stream opens; a mid-file seek completes at the demuxer in the same
 millisecond, shows the first frame after ~74 ms and finishes playback restart
-in ~217 ms, with no new SMB connection. See `docs/NETWORK_PLAYBACK.md`.
+in ~217 ms, with no new SMB connection. With `--stream-buffer-size=262144`,
+libsmb2 writes 256 KiB reads **directly into mpv's buffer** (verified by
+matching buffer pointers in logcat; the bridge contains no `memcpy`). MKV
+Cues are parsed locally through the same handle: logcat shows matroska
+seeking to `0x1c53bb6b` and "Parsing cues..." via stream-level seeks only.
+See `docs/NETWORK_PLAYBACK.md`.
 
 ## Repository layout
 

@@ -36,11 +36,14 @@ preflight probes only. The analysis in the rest of this document describes
 that legacy proxy path and is kept as a record of why the native path was
 added.
 
-Note on "zero-copy": mpv's `stream_cb` read callback fills a caller-owned
-buffer, so one `memcpy` from the read-ahead window is unavoidable with this
-API. The 256 KiB reads are asynchronous (worker thread) and the file handle
-is long-lived; eliminating the last copy would require a patched libmpv with
-a borrowed-buffer stream API.
+Zero-copy: mpv's `stream_cb` read callback fills a **caller-owned** buffer.
+Setting `--stream-buffer-size=262144` makes mpv call `fill_buffer()` with a
+256 KiB buffer, and `stream_read_unbuffered()` writes straight into it. The
+bridge passes that exact pointer to `smb2_read()`, so libsmb2 reads SMB data
+directly into mpv's buffer — there is no private read-ahead window and no
+`memcpy` in `bpstream.c`. The I/O runs on the bridge's worker thread, so the
+demuxer thread only waits on a condition variable. (mpv still copies from
+its own ring buffer into the lavf demuxer; that is internal to mpv.)
 
 ### Measured on device (2026-11-30)
 
@@ -75,6 +78,28 @@ Seek from ~6 MB to ~33 MB while playing:
 
 No second `bpsmb open` and no new SMB connection were logged for the seek:
 the seek was a local offset change on the existing file pointer.
+
+Zero-copy verification (same logcat, first reads):
+```
+bpsmb read[1] nbytes=262144 cap=262144 mpv_buf=0xb4000070d214f000 -> smb2_read DIRECT
+bpsmb smb2_read DIRECT buf=0xb4000070d214f000 len=262144 n=262144 (no intermediate buffer)
+```
+The pointer passed to mpv and the pointer written by libsmb2 are identical;
+there is no `memcpy()` call in `bpstream.c` (the word appears only in comments).
+
+Local cue indexing (MKV, 985 MB, same native stream):
+```
+bpsmb open ... size=984901258 chunk=262144 (zero-copy bridge)
+[mkv] Seeking to 984887724 to read header element 0x1043a770.
+[stream_callback] stream level seek from 262144 to 984887724
+[mkv] Seeking to 984888425 to read header element 0x1c53bb6b.
+[mkv] Parsing cues...
+[stream_callback] stream level seek from 984901258 to 2071
+[demux] Detected file format: Matroska
+event: file-loaded
+```
+matroska/lavf seeks to the Cues element and parses it over the one local,
+seekable handle — no HTTP Range request and no extra SMB connection.
 
 Default mpv network buffer (`MpvController.applyVideoSettings`):
 

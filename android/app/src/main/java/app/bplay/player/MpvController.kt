@@ -250,6 +250,11 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         // few KB; a small probe keeps first-frame latency low.
         lib.setOptionString("demuxer-lavf-probesize", "1048576")
         lib.setOptionString("demuxer-lavf-analyzeduration", "0")
+        // mpv's stream layer fills this buffer directly (stream_read_unbuffered
+        // writes into the caller's buffer). 256 KiB lets the native SMB bridge
+        // hand it straight to smb2_read() - one 256 KiB READ, zero memcpy in
+        // the bridge. Must be a power of two: mpv rounds up internally.
+        lib.setOptionString("stream-buffer-size", "262144")
         // A stalled proxy used to sit until this fired (mpv's default is
         // 60s) and only then reconnect. Keep the recovery short.
         lib.setOptionString("network-timeout", "8")
