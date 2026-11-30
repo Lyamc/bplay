@@ -14,6 +14,20 @@ data class Shader(
     val builtIn: Boolean = false,
 )
 
+/**
+ * Resolved connection parameters for one media URI, used by the native SMB
+ * stream (libsmb2) so playback does not have to go through the HTTP proxy.
+ */
+data class SmbInfo(
+    val scheme: String,
+    val host: String,
+    val share: String,
+    val path: String,
+    val user: String,
+    val pass: String,
+    val domain: String,
+)
+
 /** A saved network share as reported by the core. */
 data class Share(
     val id: String,

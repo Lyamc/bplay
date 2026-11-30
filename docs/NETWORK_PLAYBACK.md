@@ -13,15 +13,68 @@ then the script in [On-device protocol](#on-device-protocol).
 
 ## What the player actually does
 
-Network media is never opened as `smb://` by mpv. The app always loads
+### SMB: native, seekable stream
+
+`smb://` media is no longer proxied through HTTP Range. `AppViewModel`
+resolves the opaque URI once via `GET /api/smbinfo` and hands mpv a
+`bpsmb://` URL. `android/native/bpstream.c` registers that protocol with
+`mpv_stream_cb_add_ro()` and services it from **one long-lived libsmb2
+context and file handle**:
+
+- **Native SMB access** – libsmb2 (the same client VLC uses) runs in the
+  player process; there is no HTTP layer between mpv and the file.
+- **Seek = local lseek** – `smb2_lseek()` changes an offset locally; no TCP
+  packet, HTTP request, or SMB CREATE is sent for a seek. mpv's demuxer owns
+  the file pointer and parses Matroska cues locally.
+- **256 KiB reads** – a worker thread pipelines 256 KiB READs into a read-ahead
+  window (with a 64 KiB reconnect fallback for servers that FIN larger READs).
+- **No metadata over the network per seek** – the demuxer reads headers/cues
+  from the same seekable handle instead of issuing fresh ranges.
+
+The HTTP proxy in `core/serve.bend` remains for FTP/WebDAV, previews and
+preflight probes only. The analysis in the rest of this document describes
+that legacy proxy path and is kept as a record of why the native path was
+added.
+
+Note on "zero-copy": mpv's `stream_cb` read callback fills a caller-owned
+buffer, so one `memcpy` from the read-ahead window is unavoidable with this
+API. The 256 KiB reads are asynchronous (worker thread) and the file handle
+is long-lived; eliminating the last copy would require a patched libmpv with
+a borrowed-buffer stream API.
+
+### Measured on device (2026-11-30)
+
+Standalone arm64 libsmb2 test against the NAS, one session/fid:
 
 ```
-http://127.0.0.1:<core-port>/api/stream?uri=<opaque>
+connect=0 (58 ms)
+open ok size=45508323 (77 ms)
+read256=262144 (58 ms)
+lseek=20971520 (0 ms) cur=20971520
+read_after_seek=262144 (60 ms)
+total=205 ms
 ```
 
-mpv’s HTTP client issues `Range` requests. The core answers `206` with
-`Connection: close`, then opens a **fresh** SMB/FTP/DAV session and
-forwards bytes until mpv hangs up (seek, stop, or EOF).
+App-level logcat (`bpsmb` bridge + mpv), 43 MB MP4 over SMB:
+
+```
+mpv  [stream_callback] Opening bpsmb://...
+bpsmb open 192.168.0.101://usaid/rAJHca6U26jDbaQP.mp4 size=45508323 chunk=262144
+mpv  Opening done: bpsmb://...   (222 ms after open)
+mpv  event: file-loaded          (291 ms after open)
+```
+
+Seek from ~6 MB to ~33 MB while playing:
+
+```
+[lavf] queuing seek to 511.221 -> seek done   (same millisecond)
+[stream_callback] stream level seek from 6030493 to 33579777
+[cplayer] first video frame after restart shown   (+74 ms)
+[cplayer] playback restart complete @511.23       (+217 ms)
+```
+
+No second `bpsmb open` and no new SMB connection were logged for the seek:
+the seek was a local offset change on the existing file pointer.
 
 Default mpv network buffer (`MpvController.applyVideoSettings`):
 

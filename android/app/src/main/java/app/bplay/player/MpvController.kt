@@ -278,6 +278,21 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         lib.setOptionString("speed", s.defaultSpeed.toString())
         lib.setOptionString("pitch", (Math.pow(2.0, s.defaultPitchSemitones / 12.0)).toString())
 
+        // Register the native SMB protocol on this mpv instance before it is
+        // initialized. MPVLib keeps the mpv_handle* private, so reflection is
+        // the only hook needed - no fork of the libmpv wrapper is required.
+        // bpsmb:// streams then use one libsmb2 handle with local seeks.
+        runCatching {
+            val field = MPVLib::class.java.getDeclaredField("nativeInstance")
+            field.isAccessible = true
+            val rc = NativeSmbStream.register(field.getLong(lib))
+            if (rc != 0) {
+                android.util.Log.w("bplay", "native SMB stream registration failed: $rc")
+            }
+        }.onFailure {
+            android.util.Log.w("bplay", "native SMB stream unavailable", it)
+        }
+
         lib.init()
         // profile=fast is applied during init, so override it afterwards.
         applyVideoSettings(lib, s)

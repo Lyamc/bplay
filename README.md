@@ -2,8 +2,9 @@
 
 BPlay is an Android media player for local files and network shares. The
 Kotlin/Compose app owns the UI and playback; a small native process written in
-[Bend](https://bend-lang.org/) (`bpcore`) browses shares and serves media to
-the player over a loopback HTTP proxy.
+[Bend](https://bend-lang.org/) (`bpcore`) browses shares and stores app state.
+SMB media is played **natively** in the app process through libsmb2; other
+network schemes and previews still use the loopback HTTP proxy.
 
 ```
   Android app (app.bplay)                       bpcore (Bend)
@@ -11,13 +12,24 @@ the player over a loopback HTTP proxy.
   Compose screens                                 httpd.bend   HTTP/1.1, one task/connection
   AppViewModel                                    api.bend     request parse, token, Range
   CoreApi  <-- HTTP on 127.0.0.1:<ephemeral> --->  store.bend   shares/history/playlist/config
-  MpvController (libmpv)                          serve.bend   SMB2 / FTP / WebDAV byte pump
+  MpvController (libmpv)                          serve.bend   FTP / WebDAV byte pump
+  NativeSmbStream -> libbpstream.so               api/smbinfo  one-shot SMB credentials
+  (libsmb2, one handle, local seek, 256 KiB reads)
   PlaybackService (foreground)
 ```
 
-Network files are never opened as `smb://` by mpv. The app hands mpv a URL like
-`http://127.0.0.1:<port>/api/stream?uri=<opaque>`, and `bpcore` opens the
-backend, answers with `206 Partial Content`, and forwards the requested range.
+For `smb://` media the app resolves the opaque URI once with `GET /api/smbinfo`
+and hands mpv a `bpsmb://` URL. `android/native/bpstream.c` registers that
+protocol with `mpv_stream_cb_add_ro()`: mpv gets a real seekable file pointer,
+seeks are local `smb2_lseek()` calls with no network round trip, and reads are
+256 KiB pipelined by a read-ahead worker. MKV cues are parsed locally by the
+demuxer instead of being fetched as HTTP ranges. FTP/WebDAV, previews and
+preflight probes continue to use `/api/stream`.
+
+Measured on device: a 43 MB SMB MP4 reaches `file-loaded` ~291 ms after the
+native stream opens; a mid-file seek completes at the demuxer in the same
+millisecond, shows the first frame after ~74 ms and finishes playback restart
+in ~217 ms, with no new SMB connection. See `docs/NETWORK_PLAYBACK.md`.
 
 ## Repository layout
 
@@ -46,8 +58,10 @@ the import paths).
 - Python 3 (used by the build script for a generated-source patch)
 - The shared Bend SMB library described above
 
-The Gradle build pulls `libmpv` from Maven (`dev.jdtech.mpv:libmpv`) and does
-not require a local mpv checkout.
+The Gradle build pulls `libmpv` from Maven (`dev.jdtech.mpv:libmpv`). The
+native SMB bridge additionally needs `mpv/client.h` + `mpv/stream_cb.h` from a
+local mpv checkout and C `libsmb2` built for `arm64-android` (a vcpkg port is
+available); see [Native SMB bridge](#native-smb-bridge).
 
 ## Building
 
@@ -82,6 +96,25 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 If your SDK layout differs, set `CLANG` to the full path of the NDK `clang`
 executable. Create `android/local.properties` with `sdk.dir=<path to SDK>` if
 Android Studio/Gradle cannot discover the SDK (this file is gitignored).
+
+### Native SMB bridge
+
+`smb://` playback is served by `libbpstream.so`, built from
+`android/native/bpstream.c`. It registers `bpsmb://` in libmpv and uses one
+libsmb2 connection/fid with local seeks and 256 KiB read-ahead. Build and
+install it before the Gradle step:
+
+```powershell
+# Requires: NDK 27, mpv headers at C:\Build\media\mpv\include,
+#           libsmb2 at C:\Build\systems\vcpkg\installed\arm64-android
+vcpkg install libsmb2:arm64-android --triplet arm64-android
+.\build_native.ps1
+```
+
+The script writes `android/app/src/main/jniLibs/arm64-v8a/libbpstream.so`
+(gitignored, like `libbpcore.so`). `build_dev.ps1` then packages it into the
+APK. Without it the app still builds, but SMB playback falls back to the HTTP
+proxy path via the `runCatching` guards.
 
 ## Configuration and credentials
 

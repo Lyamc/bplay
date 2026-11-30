@@ -1074,9 +1074,11 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
      * Reloading the file resets mpv's eof state so the ended overlay goes away. */
     fun replayCurrent() {
         val item = _queue.value.current ?: return
-        val url = resolveUrl(item) ?: return
-        _resumePrompt.value = null
-        controller.setMedia(url, item.title, 0.0)
+        viewModelScope.launch {
+            val url = resolvePlaybackUrl(item) ?: return@launch
+            _resumePrompt.value = null
+            controller.setMedia(url, item.title, 0.0)
+        }
     }
 
     // ------------------------------------------------------------------ casting
@@ -1838,7 +1840,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                     return@launch
                 }
             }
-            val url = resolveUrl(item)
+            val url = resolvePlaybackUrl(item)
             if (url == null) {
                 message("core offline — network shares unavailable")
                 _screen.value = Screen.Home
@@ -1913,6 +1915,28 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         if (!core.isReady()) return null
         return try {
             api.streamUrl(item.uri)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Playback URL for a media item. SMB files are handed to mpv as a native,
+     * seekable `bpsmb://` stream backed by libsmb2: one long-lived connection
+     * and file handle, local seeks, 256 KiB reads and locally parsed MKV cues.
+     * Other schemes (ftp/webdav) and previews keep using the core proxy.
+     */
+    private suspend fun resolvePlaybackUrl(item: MediaItem): String? {
+        if (!item.viaCore) return item.uri
+        if (!core.isReady()) return null
+        return try {
+            if (item.uri.startsWith("smb://", ignoreCase = true)) {
+                runCatching {
+                    api.nativeSmbUrl(api.smbInfo(item.uri))
+                }.getOrElse { api.streamUrl(item.uri) }
+            } else {
+                api.streamUrl(item.uri)
+            }
         } catch (e: Exception) {
             null
         }

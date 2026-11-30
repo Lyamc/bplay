@@ -45,6 +45,36 @@ class CoreApi(private val core: CoreProcess) {
     fun rawUrl(uri: String): String = "${baseUrl()}/api/raw?uri=${enc(uri)}"
 
     /**
+     * Resolve a media URI to the SMB connection parameters needed by the
+     * native libsmb2 stream. Unlike [streamUrl], this is a one-shot metadata
+     * call: the actual media bytes and all seeks bypass the HTTP proxy.
+     */
+    suspend fun smbInfo(uri: String): SmbInfo {
+        val o = request("/api/smbinfo?uri=${enc(uri)}")
+        return SmbInfo(
+            scheme = o.optString("scheme", "smb"),
+            host = o.optString("host"),
+            share = o.optString("share"),
+            path = o.optString("path"),
+            user = o.str("user").orEmpty(),
+            pass = o.str("pass").orEmpty(),
+            domain = o.str("domain").orEmpty(),
+        )
+    }
+
+    /** bpsmb:// URL consumed by the native mpv stream callback. */
+    fun nativeSmbUrl(info: SmbInfo): String {
+        val raw = listOf(info.host, info.share, info.path, info.user, info.pass, info.domain)
+            .joinToString("\t")
+        val b64 = android.util.Base64.encodeToString(
+            raw.toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or
+                android.util.Base64.NO_PADDING,
+        )
+        return "bpsmb://$b64"
+    }
+
+    /**
      * Stream URL reachable by another device on the LAN (e.g. a DLNA/UPnP
      * renderer). The core listens on 0.0.0.0; the app's own Wi-Fi address is
      * used instead of loopback. Returns null if no LAN address is available.

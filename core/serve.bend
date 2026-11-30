@@ -447,6 +447,48 @@ def win_end_lo(w: N.Win) -> U32:
     case N.W{slo, shi, elo, ehi}:
       elo
 
+# Resolve a media URI to raw SMB connection parameters. The app uses this once
+# at load time so the native libsmb2 stream can open smb:// files directly - no
+# HTTP Range proxy, no per-seek request. Byte ranges and seeks never touch this
+# endpoint; the demuxer holds a real file pointer in the player process.
+@unsafe def smbinfo_uri(s: Socket, +data: String, +uri: String) -> IO(Unit):
+  smbinfo_parsed(s, data, uri, N.parse_uri(uri))
+
+@unsafe def smbinfo_parsed(s: Socket, data: String, uri: String, p: N.Uri) -> IO(Unit):
+  match p:
+    case N.U{scheme, id, path}:
+      do IO<Unit>:
+        sh : Maybe<&2, S.Share> <- share_lookup(data, id)
+        smbinfo_share(s, sh, scheme, path)
+
+@unsafe def smbinfo_share(s: Socket, sh: Maybe<&2, S.Share>, scheme: String, path: String) -> IO(Unit):
+  match sh:
+    case None{}:
+      H.send_and_close(s, H.reply_text(H.R{404, "application/json", A.json_err("unknown share")}, ""))
+    case Some{sh2}:
+      smbinfo_resolved(s, sh2, path)
+
+@unsafe def smbinfo_resolved(s: Socket, sh: S.Share, path: String) -> IO(Unit):
+  match sh:
+    case S.S{id, name, scheme2, host, share, root, user, pass, domain, host_name}:
+      +safe : String = U.safe_join(root, path)
+      smbinfo_joined(s, String.eq(safe, "__BPLAY_PATH_REJECTED__"), scheme2, host, share, safe, user, pass, domain)
+
+@unsafe def smbinfo_joined(s: Socket, rejected: Bool, scheme: String, host: String, share: String, path: String, user: String, pass: String, domain: String) -> IO(Unit):
+  match rejected:
+    case True{}:
+      H.send_and_close(s, H.reply_text(H.R{403, "application/json", A.json_err("path not allowed")}, ""))
+    case False{}:
+      do IO<Unit>:
+        +body : String = "{\"ok\":true,\"scheme\":" ++ U.json_str(scheme) ++
+          ",\"host\":" ++ U.json_str(host) ++
+          ",\"share\":" ++ U.json_str(share) ++
+          ",\"path\":" ++ U.json_str(path) ++
+          ",\"user\":" ++ U.json_str(user) ++
+          ",\"pass\":" ++ U.json_str(pass) ++
+          ",\"domain\":" ++ U.json_str(domain) ++ "}"
+        H.send_and_close(s, H.reply_text(H.R{200, "application/json", body}, ""))
+
 @unsafe def stream_uri(s: Socket, data: String, +uri: String, head: String, jobs: Chan(Job)) -> IO(Unit):
   stream_parsed(s, data, uri, head, jobs, N.parse_uri(uri))
 
