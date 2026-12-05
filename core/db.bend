@@ -196,6 +196,70 @@ def delete(db: Db, +name: String, +key: String) -> Db:
       +found = key_row(S.rows_list(table_of(store, name)), key)
       Db{delete_go(store, name, key, found), path}
 
+def clear(db: Db, +name: String) -> Db:
+  match db:
+    case Db{+store, path}:
+      +t = S.table_lookup(store, name)
+      +empty : S.Table = S.Table{name, S.table_columns(t), Map.new(&2, S.Row)}
+      +s1 = S.wal_append(store, "TRUNCATE", name, "")
+      Db{S.put_table(s1, empty), path}
+
+type DbPair is Data:
+  P{k: String, v: String}
+
+def pair_add(m: Maybe<&2, DbPair>, +acc: List<&2, DbPair>) -> List<&2, DbPair>:
+  match m:
+    case Some{p}:
+      p <> acc
+    case None{}:
+      acc
+
+def pair_vals(k: V.SqlValue, v: V.SqlValue) -> Maybe<&2, DbPair>:
+  match k v:
+    case V.Str{kk} V.Str{vv}:
+      Some{P{kk, vv}}
+    case _ _:
+      None{}
+
+def pair_of_row(r: S.Row) -> Maybe<&2, DbPair>:
+  match r:
+    case S.Row{_, cells}:
+      match cells:
+        case k <> v <> Nil{}:
+          pair_vals(k, v)
+        case _:
+          None{}
+
+def pairs_rows(+rows: List<&2, S.Row>, +acc: List<&2, DbPair>) -> List<&2, DbPair>:
+  match rows:
+    case Nil{}:
+      acc
+    case r <> t:
+      pairs_rows(t, pair_add(pair_of_row(r), acc))
+
+def pair_le(a: DbPair, b: DbPair) -> Bool:
+  match a b:
+    case P{ka, _} P{kb, _}:
+      String.is_le(ka, kb)
+
+def vals_of(+ps: List<&2, DbPair>, +acc: List<&2, String>) -> List<&2, String>:
+  match ps:
+    case Nil{}:
+      acc
+    case P{_, v} <> t:
+      vals_of(t, v <> acc)
+
+def pairs_of_store(db: Db, +name: String) -> List<&2, DbPair>:
+  match db:
+    case Db{store, _}:
+      List.sort(~DbPair, ~pair_le, pairs_rows(S.rows_list(table_of(store, name)), Nil{}))
+
+def all_sorted(db: Db, +name: String) -> List<&2, String>:
+  match db:
+    case Db{store, _}:
+      +ps = List.sort(~DbPair, ~pair_le, pairs_rows(S.rows_list(table_of(store, name)), Nil{}))
+      List.reverse(&2, String, vals_of(ps, Nil{}))
+
 def store_of(db: Db) -> S.Store:
   match db:
     case Db{store, _}:

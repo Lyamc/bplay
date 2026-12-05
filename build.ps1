@@ -99,7 +99,7 @@ function Invoke-DesktopTests {
     # tests (foreign effects, live NAS) need an explicit flag.
     $names = @('t_chan', 't_domain', 't_uri', 't_display', 't_lrc',
                't_telemetry', 't_range', 't_db', 't_backup', 't_queue',
-               't_subs', 't_cruise', 't_browse', 't_engine')
+               't_subs', 't_cruise', 't_browse', 't_engine', 't_store_db', 't_migrate')
     if ($NetworkTests) {
         $names += @('t_smb', 't_smb1', 't_ftp', 't_dav', 't_store')
     }
@@ -122,7 +122,7 @@ $tc = Resolve-Toolchain
 
 $common = @(
     '--target=aarch64-linux-android28', '-march=armv8-a', '-fPIC', '-std=c11',
-    '-Wall', '-Wno-unused-parameter', '-DBPLAY_HAVE_TLS',
+    '-Wall', '-Wno-unused-parameter', '-Wno-logical-op-parentheses', '-DBPLAY_HAVE_TLS',
     "-I$($tc.MpvInc)",
     "-I$(Join-Path $tc.SmbRoot 'include')", "-I$(Join-Path $root 'core\effs')"
 )
@@ -154,7 +154,7 @@ if ($needCore) {
         [IO.File]::WriteAllText($generated, $text)
     }
 
-    & $tc.Clang @common $opt '-g0' '-o' $coreSo $generated '-lm'
+    & $tc.Clang @common '-w' $opt '-g0' '-o' $coreSo $generated '-lm'
     if ($LASTEXITCODE -ne 0) { throw 'clang failed for Bend core' }
     Set-Content -Path $coreSig -Value $coreHash -NoNewline
     Write-Host "Core rebuilt ($opt)."

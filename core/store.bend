@@ -5,6 +5,8 @@
 # shared between the server's tasks (Bend values are affine).
 import Base
 import ../../../networking/bnet/bnet_smb/util.bend as U
+import ./db.bend as D
+import ../../../databases/bdb/bdb_engine/Json.bend as J
 
 type Share is Data:
   S{id: String, name: String, scheme: String, host: String, share: String, path: String, user: String, pass: String, domain: String, host_name: String}
@@ -14,6 +16,73 @@ type Hist is Data:
 
 type Track is Data:
   T{uri: String, title: String, dur: String}
+
+# ---------------------------------------------------------------- bdb store
+
+def db_file(data: String) -> String:
+  U.join_path(data, "bplay.wal")
+
+def open_store(data: String) -> IO(D.Db):
+  D.open(db_file(data))
+
+def json_pick(m: Maybe<&2, J.JsonVal>) -> String:
+  match m:
+    case Some{J.JStr{v}}:
+      v
+    case _:
+      ""
+
+def json_field(doc: String, +path: String) -> String:
+  json_pick(J.json_extract(doc, path))
+
+def share_of_json(+doc: String) -> Maybe<&2, Share>:
+  +id : String = json_field(doc, "id")
+  Bool.pick(Maybe<&2, Share>, String.is_empty(id), None{},
+    Some{S{id, json_field(doc, "name"), json_field(doc, "scheme"),
+           json_field(doc, "host"), json_field(doc, "share"),
+           json_field(doc, "path"), json_field(doc, "user"),
+           json_field(doc, "pass"), json_field(doc, "domain"),
+           json_field(doc, "hostName")}})
+
+def hist_of_json(+doc: String) -> Maybe<&2, Hist>:
+  +uri : String = json_field(doc, "uri")
+  Bool.pick(Maybe<&2, Hist>, String.is_empty(uri), None{},
+    Some{H{uri, json_field(doc, "title"), json_field(doc, "pos"),
+           json_field(doc, "dur"), json_field(doc, "at")}})
+
+def track_of_json(+doc: String) -> Maybe<&2, Track>:
+  +uri : String = json_field(doc, "uri")
+  Bool.pick(Maybe<&2, Track>, String.is_empty(uri), None{},
+    Some{T{uri, json_field(doc, "title"), json_field(doc, "dur")}})
+
+def share_store_json(+s: Share) -> String:
+  match s:
+    case S{id, name, scheme, host, share, path, user, pass, domain, host_name}:
+      "{\"id\":" ++ U.json_str(id) ++ ",\"name\":" ++ U.json_str(name)
+      ++ ",\"scheme\":" ++ U.json_str(scheme) ++ ",\"host\":" ++ U.json_str(host)
+      ++ ",\"share\":" ++ U.json_str(share) ++ ",\"path\":" ++ U.json_str(path)
+      ++ ",\"user\":" ++ U.json_str(user) ++ ",\"pass\":" ++ U.json_str(pass)
+      ++ ",\"domain\":" ++ U.json_str(domain) ++ ",\"hostName\":" ++ U.json_str(host_name) ++ "}"
+
+def hist_store_json(+h: Hist) -> String:
+  match h:
+    case H{uri, title, pos, dur, at}:
+      "{\"uri\":" ++ U.json_str(uri) ++ ",\"title\":" ++ U.json_str(title)
+      ++ ",\"pos\":" ++ U.json_str(pos) ++ ",\"dur\":" ++ U.json_str(dur)
+      ++ ",\"at\":" ++ U.json_str(at) ++ "}"
+
+def track_store_json(+t: Track) -> String:
+  match t:
+    case T{uri, title, dur}:
+      "{\"uri\":" ++ U.json_str(uri) ++ ",\"title\":" ++ U.json_str(title)
+      ++ ",\"dur\":" ++ U.json_str(dur) ++ "}"
+
+def pad6(n: Nat) -> String:
+  +s : String = Nat.show(n)
+  String.repeat("0", Nat.sub(6n, Nat.min(6n, String.length(s)))) ++ s
+
+def index_key(i: Nat) -> String:
+  pad6(i)
 
 # ---------------------------------------------------------------- files
 
@@ -174,33 +243,64 @@ def load_list(path: String) -> IO(List<&2, String>):
 def write_list(path: String, +xs: List<&2, String>) -> IO(Unit):
   write_file(path, join_lines(xs))
 
+def share_or_empty(m: Maybe<&2, Share>) -> List<&2, Share>:
+  match m:
+    case Some{s}:
+      [s]
+    case None{}:
+      Nil{}
+
+def json_list_shares(+docs: List<&2, String>, +acc: List<&2, Share>) -> List<&2, Share>:
+  match docs:
+    case Nil{}:
+      List.reverse(&2, Share, acc)
+    case d <> t:
+      json_list_shares(t, List.append(&2, Share, share_or_empty(share_of_json(d)), acc))
+
 def load_shares(data: String) -> IO(List<&2, Share>):
   do IO<List<&2, Share>>:
-    text : String <- read_file(shares_path(data))
-    return parse_share_lines(String.split(text, '\n'))
+    db : D.Db <- open_store(data)
+    return json_list_shares(D.all_sorted(db, "shares"), Nil{})
 
-# File reads inside spawned HTTP tasks are occasionally flaky (Bend refcount
-# race). Retry with a short pause until a non-empty read comes back.
-def load_shares_retry(+data: String, +fuel: Nat, +empty: Bool, xs: List<&2, Share>) -> IO(List<&2, Share>):
-  match fuel:
-    case 0n:
-      IO.pure(List<&2, Share>, xs)
-    case 1n+f:
-      match empty:
-        case False{}:
-          IO.pure(List<&2, Share>, xs)
-        case True{}:
-          do IO<List<&2, Share>>:
-            z : Unit <- IO.sleep(8)
-            +ys : List<&2, Share> <- load_shares(data)
-            +e2 : Bool = List.is_empty(&2, Share, ys)
-            load_shares_retry(data, f, e2, ys)
-
+# Kept as the stable entry point; the db read is a single WAL replay, so the
+# old 8x8ms retry loop is gone.
 def load_shares_stable(+data: String) -> IO(List<&2, Share>):
-  do IO<List<&2, Share>>:
-    +xs : List<&2, Share> <- load_shares(data)
-    +e : Bool = List.is_empty(&2, Share, xs)
-    load_shares_retry(data, 8n, e, xs)
+  load_shares(data)
+
+def put_share_one(db: D.Db, h: Share) -> D.Db:
+  match h:
+    case S{+id, _, _, _, _, _, _, _, _, _}:
+      D.put(db, "shares", id, share_store_json(h))
+
+def put_shares_go(+xs: List<&2, Share>, db: D.Db) -> D.Db:
+  match xs:
+    case Nil{}:
+      db
+    case h <> t:
+      put_shares_go(t, put_share_one(db, h))
+
+def save_shares(data: String, xs: List<&2, Share>) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = put_shares_go(xs, D.clear(db0, "shares"))
+    D.save(db1)
+
+def append_share_put(db: D.Db, s: Share) -> D.Db:
+  match s:
+    case S{+id, _, _, _, _, _, _, _, _, _}:
+      D.put(db, "shares", id, share_store_json(s))
+
+def append_share(data: String, s: Share) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = append_share_put(db0, s)
+    D.save(db1)
+
+def delete_share(data: String, +id: String) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = D.delete(db0, "shares", id)
+    D.save(db1)
 
 # ---------------------------------------------------------------- share records
 
@@ -582,3 +682,176 @@ def cfg_empty(xs: List<&2, String>) -> Bool:
           (ek ++ "\t" ++ ev) <> t
         case False{}:
           h <> cfg_rewrite(t, ek, ev, key, value)
+
+# ---------------------------------------------------------------- db history
+
+def hist_or_empty(m: Maybe<&2, Hist>) -> List<&2, Hist>:
+  match m:
+    case Some{h}:
+      [h]
+    case None{}:
+      Nil{}
+
+def json_list_hist(+docs: List<&2, String>, +acc: List<&2, Hist>) -> List<&2, Hist>:
+  match docs:
+    case Nil{}:
+      List.reverse(&2, Hist, acc)
+    case d <> t:
+      json_list_hist(t, List.append(&2, Hist, hist_or_empty(hist_of_json(d)), acc))
+
+def load_hist(data: String) -> IO(List<&2, Hist>):
+  do IO<List<&2, Hist>>:
+    db : D.Db <- open_store(data)
+    return json_list_hist(D.all_sorted(db, "history"), Nil{})
+
+def put_hist_go(+xs: List<&2, Hist>, +i: Nat, db: D.Db) -> D.Db:
+  match xs:
+    case Nil{}:
+      db
+    case h <> t:
+      put_hist_go(t, Nat.add(i, 1n), D.put(db, "history", index_key(i), hist_store_json(h)))
+
+def save_hist(data: String, xs: List<&2, Hist>) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = put_hist_go(xs, 0n, D.clear(db0, "history"))
+    D.save(db1)
+
+def hist_prepend(h: Hist, xs: List<&2, Hist>) -> List<&2, Hist>:
+  match h:
+    case H{+uri, +title, pos, dur, at}:
+      H{uri, title, pos, dur, at} <> take_hist(200n, drop_hist_key(xs, hist_key(uri, title)))
+
+def append_hist(+data: String, h: Hist) -> IO(Unit):
+  do IO<Unit>:
+    xs : List<&2, Hist> <- load_hist(data)
+    save_hist(data, hist_prepend(h, xs))
+
+def delete_hist(+data: String, +key: String) -> IO(Unit):
+  do IO<Unit>:
+    xs : List<&2, Hist> <- load_hist(data)
+    save_hist(data, drop_hist_key(xs, key))
+
+def clear_hist(data: String) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = D.clear(db0, "history")
+    D.save(db1)
+
+# ---------------------------------------------------------------- db playlist
+
+def track_or_empty(m: Maybe<&2, Track>) -> List<&2, Track>:
+  match m:
+    case Some{t}:
+      [t]
+    case None{}:
+      Nil{}
+
+def json_list_track(+docs: List<&2, String>, +acc: List<&2, Track>) -> List<&2, Track>:
+  match docs:
+    case Nil{}:
+      List.reverse(&2, Track, acc)
+    case d <> t:
+      json_list_track(t, List.append(&2, Track, track_or_empty(track_of_json(d)), acc))
+
+def load_playlist(data: String) -> IO(List<&2, Track>):
+  do IO<List<&2, Track>>:
+    db : D.Db <- open_store(data)
+    return json_list_track(D.all_sorted(db, "playlist"), Nil{})
+
+def put_track_go(+xs: List<&2, Track>, +i: Nat, db: D.Db) -> D.Db:
+  match xs:
+    case Nil{}:
+      db
+    case h <> t:
+      put_track_go(t, Nat.add(i, 1n), D.put(db, "playlist", index_key(i), track_store_json(h)))
+
+def save_playlist(data: String, xs: List<&2, Track>) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = put_track_go(xs, 0n, D.clear(db0, "playlist"))
+    D.save(db1)
+
+def append_track(+data: String, t: Track) -> IO(Unit):
+  do IO<Unit>:
+    xs : List<&2, Track> <- load_playlist(data)
+    save_playlist(data, List.append(&2, Track, xs, [t]))
+
+def drop_track_at(+data: String, +i: Nat) -> IO(Unit):
+  do IO<Unit>:
+    xs : List<&2, Track> <- load_playlist(data)
+    save_playlist(data, track_drop(xs, i))
+
+def move_track_at(+data: String, +from: Nat, to: Nat) -> IO(Unit):
+  do IO<Unit>:
+    xs : List<&2, Track> <- load_playlist(data)
+    save_playlist(data, track_move(xs, from, to))
+
+def clear_playlist(data: String) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = D.clear(db0, "playlist")
+    D.save(db1)
+
+# ---------------------------------------------------------------- db config
+
+def cfg_line(p: D.DbPair) -> String:
+  match p:
+    case D.P{k, v}:
+      U.url_encode(k) ++ "\t" ++ U.url_encode(v) ++ "\n"
+
+def cfg_lines(+ps: List<&2, D.DbPair>, +acc: String) -> String:
+  match ps:
+    case Nil{}:
+      acc
+    case h <> t:
+      cfg_lines(t, acc ++ cfg_line(h))
+
+# Reads the settings table through the WAL at the core's working directory.
+type StreamCfg is Data:
+  SC{limit: U32, mode: U32, pace: U32}
+
+def cfg_stream(+text: String) -> StreamCfg:
+  SC{cfg_get("bandwidth_kbps", text), cfg_get("cache_refresh", text), cfg_get("cache_pace", text)}
+
+def sc_limit(sc: StreamCfg) -> U32:
+  match sc:
+    case SC{l, _, _}:
+      l
+
+def sc_mode(sc: StreamCfg) -> U32:
+  match sc:
+    case SC{_, m, _}:
+      m
+
+def sc_pace(sc: StreamCfg) -> U32:
+  match sc:
+    case SC{_, _, p}:
+      p
+
+def cfg_text_at(data: String) -> IO(String):
+  do IO<String>:
+    db : D.Db <- D.open(db_file(data))
+    return cfg_lines(D.pairs_of_store(db, "settings"), "")
+
+def cfg_text() -> IO(String):
+  cfg_text_at(".")
+
+def maybe_or(m: Maybe<&2, String>, d: String) -> String:
+  match m:
+    case Some{v}:
+      v
+    case None{}:
+      d
+
+def cfg_get_db(data: String, +key: String) -> IO(String):
+  do IO<String>:
+    db : D.Db <- open_store(data)
+    return maybe_or(D.get(db, "settings", key), "")
+
+def cfg_set(data: String, +key: String, +value: String) -> IO(Unit):
+  do IO<Unit>:
+    db0 : D.Db <- open_store(data)
+    +db1 : D.Db = D.put(db0, "settings", key, value)
+    D.save(db1)
+

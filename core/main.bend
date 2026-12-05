@@ -12,6 +12,7 @@ import ./store.bend as S
 import ./credentials.bend as K
 import ../../../networking/bnet/bnet_smb/net.bend as N
 import ./serve.bend as V
+import ./migrate.bend as M
 
 def version() -> String:
   "0.2.0"
@@ -73,21 +74,14 @@ def h_share_add(s: Socket, +data: String, +query: String, +body: String) -> IO(U
     old_shares : List<&2, S.Share> <- S.load_shares(data)
     old_pass : String = S.pass_of_shares(old_shares, lookup_id)
     pass : String = Bool.pick(String, String.eq(pass0, ""), old_pass, pass0)
-    line : String = S.enc(S.S{id, name, scheme, host_full, share, path, user, pass, domain, host_name}) ++ "\n"
-    # Re-saving credentials keeps the same id so history/favourite URIs stay
-    # valid. Drop any previous record with that id before appending.
-    xs : List<&2, S.Share> <- S.load_shares(data)
-    kept : List<&2, S.Share> = S.drop_share(xs, id)
-    w : Unit <- S.write_file(S.shares_path(data), S.shares_text(kept))
-    S.append_record(S.shares_path(data), line)
+    sh : S.Share = S.S{id, name, scheme, host_full, share, path, user, pass, domain, host_name}
+    S.append_share(data, sh)
     send_json(s, 200, "{\"ok\":true,\"id\":" ++ U.json_str(resp_id) ++ "}")
 
 def h_share_delete(s: Socket, +data: String, +query: String, +body: String) -> IO(Unit):
   do IO<Unit>:
     id : String = A.param(query, body, "id", "")
-    xs : List<&2, S.Share> <- S.load_shares(data)
-    kept : List<&2, S.Share> = S.drop_share(xs, id)
-    S.write_file(S.shares_path(data), S.shares_text(kept))
+    S.delete_share(data, id)
     send_json(s, 200, A.json_ok())
 
 @unsafe def h_share_test(s: Socket, +query: String, +body: String) -> IO(Unit):
@@ -145,8 +139,7 @@ def h_raw(s: Socket, +data: String, +query: String, +body: String, jobs: Chan(V.
 
 def h_playlist(s: Socket, data: String) -> IO(Unit):
   do IO<Unit>:
-    text : String <- S.read_file(U.join_path(data, "playlist.tsv"))
-    items : List<&2, S.Track> = S.parse_track_lines(String.split(text, '\n'))
+    items : List<&2, S.Track> <- S.load_playlist(data)
     send_json(s, 200, "{\"ok\":true,\"items\":[" ++ S.track_json_list(items) ++ "]}")
 
 def h_playlist_add(s: Socket, +data: String, +query: String, +body: String) -> IO(Unit):
@@ -154,39 +147,31 @@ def h_playlist_add(s: Socket, +data: String, +query: String, +body: String) -> I
     uri : String = A.param(query, body, "uri", "")
     title : String = A.param(query, body, "title", "")
     dur : String = A.param(query, body, "duration", "0")
-    line : String = S.enc_track(S.T{uri, title, dur}) ++ "\n"
-    S.append_record(U.join_path(data, "playlist.tsv"), line)
+    S.append_track(data, S.T{uri, title, dur})
     send_json(s, 200, A.json_ok())
 
 def h_playlist_remove(s: Socket, +data: String, +query: String, +body: String) -> IO(Unit):
   do IO<Unit>:
     idx : U32 = U.parse_u32(A.param(query, body, "index", "0"))
-    text : String <- S.read_file(U.join_path(data, "playlist.tsv"))
-    items : List<&2, S.Track> = S.parse_track_lines(String.split(text, '\n'))
-    kept : List<&2, S.Track> = S.track_drop(items, U32.to_nat(idx))
-    S.write_file(U.join_path(data, "playlist.tsv"), S.track_text(kept))
+    S.drop_track_at(data, U32.to_nat(idx))
     send_json(s, 200, A.json_ok())
 
 def h_playlist_move(s: Socket, +data: String, +query: String, +body: String) -> IO(Unit):
   do IO<Unit>:
     from : U32 = U.parse_u32(A.param(query, body, "from", "0"))
     to : U32 = U.parse_u32(A.param(query, body, "to", "0"))
-    text : String <- S.read_file(U.join_path(data, "playlist.tsv"))
-    items : List<&2, S.Track> = S.parse_track_lines(String.split(text, '\n'))
-    moved : List<&2, S.Track> = S.track_move(items, U32.to_nat(from), U32.to_nat(to))
-    S.write_file(U.join_path(data, "playlist.tsv"), S.track_text(moved))
+    S.move_track_at(data, U32.to_nat(from), U32.to_nat(to))
     send_json(s, 200, A.json_ok())
 
 def h_playlist_clear(s: Socket, data: String) -> IO(Unit):
   do IO<Unit>:
-    S.write_file(U.join_path(data, "playlist.tsv"), "")
+    S.clear_playlist(data)
     send_json(s, 200, A.json_ok())
 
 def h_history(s: Socket, +data: String, +query: String, +body: String) -> IO(Unit):
   do IO<Unit>:
     lim : U32 = U.parse_u32(A.param(query, body, "limit", "50"))
-    text : String <- S.read_file(U.join_path(data, "history.tsv"))
-    all : List<&2, S.Hist> = S.parse_hist_lines(String.split(text, '\n'))
+    all : List<&2, S.Hist> <- S.load_hist(data)
     uniq : List<&2, S.Hist> = S.dedupe_hist(all, Nil{})
     items : List<&2, S.Hist> = S.take_hist(U32.to_nat(lim), uniq)
     send_json(s, 200, "{\"ok\":true,\"items\":[" ++ S.hist_json_list(items) ++ "]}")
@@ -198,32 +183,24 @@ def h_history_put(s: Socket, +data: String, +query: String, +body: String) -> IO
     pos : String = A.param(query, body, "pos", "0")
     dur : String = A.param(query, body, "dur", "0")
     t : Nat <- IO.now()
-    existing : String <- S.read_file(U.join_path(data, "history.tsv"))
-    old : List<&2, S.Hist> = S.parse_hist_lines(String.split(existing, '\n'))
-    kept : List<&2, S.Hist> = S.drop_hist_key(old, S.hist_key(uri, title))
-    fresh : S.Hist = S.H{uri, title, pos, dur, Nat.show(t)}
-    next : List<&2, S.Hist> = S.take_hist(200n, fresh <> kept)
-    S.write_file(U.join_path(data, "history.tsv"), S.hist_text(next))
+    S.append_hist(data, S.H{uri, title, pos, dur, Nat.show(t)})
     send_json(s, 200, A.json_ok())
 
 def h_history_delete(s: Socket, +data: String, +query: String, +body: String) -> IO(Unit):
   do IO<Unit>:
     uri : String = A.param(query, body, "uri", "")
     title : String = A.param(query, body, "title", "")
-    text : String <- S.read_file(U.join_path(data, "history.tsv"))
-    old : List<&2, S.Hist> = S.parse_hist_lines(String.split(text, '\n'))
-    kept : List<&2, S.Hist> = S.drop_hist_key(old, S.hist_key(uri, title))
-    S.write_file(U.join_path(data, "history.tsv"), S.hist_text(kept))
+    S.delete_hist(data, S.hist_key(uri, title))
     send_json(s, 200, A.json_ok())
 
 def h_history_clear(s: Socket, +data: String) -> IO(Unit):
   do IO<Unit>:
-    S.write_file(U.join_path(data, "history.tsv"), "")
+    S.clear_hist(data)
     send_json(s, 200, A.json_ok())
 
 def h_config(s: Socket, data: String) -> IO(Unit):
   do IO<Unit>:
-    text : String <- S.read_file(U.join_path(data, "config.tsv"))
+    text : String <- S.cfg_text_at(data)
     cfg : String = S.cfg_json(String.split(text, '\n'))
     send_json(s, 200, "{\"ok\":true,\"config\":{" ++ cfg ++ "}}")
 
@@ -231,8 +208,7 @@ def h_config_set(s: Socket, +data: String, +query: String, +body: String) -> IO(
   do IO<Unit>:
     key : String = A.param(query, body, "key", "")
     value : String = A.param(query, body, "value", "")
-    existing : String <- S.read_file(U.join_path(data, "config.tsv"))
-    S.write_file(U.join_path(data, "config.tsv"), S.cfg_set_text(existing, key, value))
+    S.cfg_set(data, key, value)
     send_json(s, 200, A.json_ok())
 
 # ---------------------------------------------------------------- routing
@@ -503,6 +479,7 @@ def run(opts: Opts) -> IO(Unit):
     case O{port, +data}:
       do IO<Unit>:
         IO.print("data dir: " ++ data)
+        z : Unit <- M.migrate(data)
         start(data, U.parse_u32(port))
 
 def main() -> IO(Unit):

@@ -742,12 +742,11 @@ def job_eat(a: String, b: String, c: String, d: String, e: String, f: String, g:
     +h : String = host_name(host)
     +port : U32 = host_port(host, 445)
     +v1 : Bool <- N.allow_smb1()
-    cfg : String <- S.read_file("config.tsv")
-    cfg2 : String <- S.read_file("config.tsv")
-    +limit : U32 = S.cfg_get("bandwidth_kbps", cfg)
-    +mode : U32 = S.cfg_get("cache_refresh", cfg2)
-    cfg3 : String <- S.read_file("config.tsv")
-    +pace : U32 = Bool.pick(U32, U32.is_eq(mode, 1), S.cfg_get("cache_pace", cfg3), 32767)
+    cfg : String <- S.cfg_text()
+    +sc : S.StreamCfg = S.cfg_stream(cfg)
+    +limit : U32 = S.sc_limit(sc)
+    +mode : U32 = S.sc_mode(sc)
+    +pace : U32 = Bool.pick(U32, U32.is_eq(mode, 1), S.sc_pace(sc), 32767)
     +kbps : U32 = stream_cfg_pack(limit, pace)
     +key : String = N.hold_key(h, share, user, domain)
     smb_stream_held(N.hold_take(N.hold_empty(), key), s, h, port, share, path, user, pass, domain, uri, head, v1, kbps, key)
@@ -756,12 +755,11 @@ def job_eat(a: String, b: String, c: String, d: String, e: String, f: String, g:
 @unsafe def smb_stream_live(smb: B.Smb, s: Socket, +host: String, +share: String, +path: String, +user: String, +pass: String, +domain: String, +uri: String, +head: String) -> IO(Maybe<&1, B.Smb>):
   do IO<Maybe<&1, B.Smb>>:
     z : Unit <- IO.print("live")
-    cfg : String <- S.read_file("config.tsv")
-    cfg2 : String <- S.read_file("config.tsv")
-    +limit : U32 = S.cfg_get("bandwidth_kbps", cfg)
-    +mode : U32 = S.cfg_get("cache_refresh", cfg2)
-    cfg3 : String <- S.read_file("config.tsv")
-    +pace : U32 = Bool.pick(U32, U32.is_eq(mode, 1), S.cfg_get("cache_pace", cfg3), 32767)
+    cfg : String <- S.cfg_text()
+    +sc : S.StreamCfg = S.cfg_stream(cfg)
+    +limit : U32 = S.sc_limit(sc)
+    +mode : U32 = S.sc_mode(sc)
+    +pace : U32 = Bool.pick(U32, U32.is_eq(mode, 1), S.sc_pace(sc), 32767)
     +kbps : U32 = stream_cfg_pack(limit, pace)
     +key : String = N.hold_key(host_name(host), share, user, domain)
     cr : B.Smb & Result<&1, &1, U32 & String, B.Finfo> <- B.smb_create(smb, path, False{})
@@ -878,11 +876,6 @@ def job_eat(a: String, b: String, c: String, d: String, e: String, f: String, g:
   match conn:
     case Done{smb}:
       do IO<Maybe<&1, B.Smb>>:
-        # Parallel workers open their own sessions; hand them the connection
-        # details here, where they are still in scope. The hub serializes
-        # streams, so one file is safe.
-        +ctx : String = host ++ "\t" ++ U.show_u32(port) ++ "\t" ++ share ++ "\t" ++ path ++ "\t" ++ user ++ "\t" ++ pass ++ "\t" ++ domain
-        z : Unit <- S.write_file("parallel_ctx.tsv", ctx)
         tr : B.Smb & Result<&1, &1, U32 & String, Unit> <- B.smb_tree(smb, host, share)
         smb_stream_tree(s, tr, path, uri, head, kbps, st, key)
     case Fail{e}:
@@ -997,61 +990,14 @@ def cap_win(w: N.Win, +cap: U32) -> N.Win:
       +end : U32 = U32.add(slo, U32.sub(cap, 1))
       Bool.pick(N.Win, big, N.W{slo, shi, end, 0}, N.W{slo, shi, elo, ehi})
 
-# --- Optional parallel window fetch ----------------------------------------
-# config.tsv "parallel_ranges\tN" enables N concurrent SMB sessions. 0 or 1
-# keeps the original single-session path.
-
-@unsafe def wparallel_drop(m: B.Smb & Result<&1, &1, U32 & String, Unit>) -> IO(Unit):
-  (smb, r) = m
-  match r:
-    case Fail{e}:
-      B.smb_disconnect(smb)
-    case Done{u}:
-      B.smb_disconnect(smb)
-
-@unsafe def wparallel(c: Socket, smb: B.Smb, fid: List<&2, U32>, +slo: U32, +elo: U32, +nw: U32, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  do IO<Maybe<&1, B.Smb>>:
-    ctx : String <- S.read_file("parallel_ctx.tsv")
-    +fs : List<&2, String> = String.split(ctx, '\t')
-    +host : String = S.nth_str(fs, 0n, "")
-    +port : U32 = U.parse_u32(S.nth_str(fs, 1n, "445"))
-    +share : String = S.nth_str(fs, 2n, "")
-    +path : String = S.nth_str(fs, 3n, "")
-    +user : String = S.nth_str(fs, 4n, "")
-    +pass : String = S.nth_str(fs, 5n, "")
-    +domain : String = S.nth_str(fs, 6n, "")
-    +total : U32 = U32.add(U32.sub(elo, slo), 1)
-    +stride : U32 = U32.div(total, nw)
-    # Keep the hub's session and file handle alive: after the parallel body,
-    # the next Range on this socket is a seek of the same file (keep-alive).
-    chs : List<&2, Chan(P.Chunk)> <- P.pspawn(U32.to_nat(nw), slo, stride, total, Nil{}, host, share, path, user, pass, domain, port)
-    r : Socket & Unit <- P.pwrite(chs, c)
-    wparallel_keep(r, smb, fid, p, st)
-
-@unsafe def wparallel_keep(m: Socket & Unit, smb: B.Smb, fid: List<&2, U32>, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  (c, u) = m
-  smb_keep(smb, fid, c, p, st)
-
-@unsafe def wmatch_yes(w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold, +nw: U32) -> IO(Maybe<&1, B.Smb>):
-  match w:
-    case N.W{+slo, +shi, +elo, +ehi}:
-      wparallel(c, smb, fid, slo, elo, nw, p, st)
-
-@unsafe def wmatch_on(on: Bool, w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold, +nw: U32) -> IO(Maybe<&1, B.Smb>):
-  match on:
-    case True{}:
-      wmatch_yes(w, smb, fid, c, p, st, nw)
-    case False{}:
-      smb_stream_win(smb, fid, c, w, p, st)
+# --- Legacy HTTP proxy window ----------------------------------------------
+# The native bpsmb:// path owns playback; the proxy keeps one session/window.
 
 @unsafe def wmatch(w: N.Win, smb: B.Smb, fid: List<&2, U32>, c: Socket, p: Pump, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
-  do IO<Maybe<&1, B.Smb>>:
-    cfg : String <- S.read_file("config.tsv")
-    +raw : U32 = S.cfg_get("parallel_ranges", cfg)
-    # Unset (0) uses two parallel windows for the body, then keeps the same
-    # session and file handle alive for subsequent seeks (VLC-style lseek).
-    +nw : U32 = Bool.pick(U32, U32.is_eq(raw, 0), 2, raw)
-    wmatch_on(U32.is_ge(nw, 2), w, smb, fid, c, p, st, nw)
+  # The native bpsmb:// path owns playback now. The legacy HTTP proxy stays
+  # single-window: parallel workers used to need plaintext credentials in
+  # parallel_ctx.tsv, which is a leak and no longer necessary.
+  smb_stream_win(smb, fid, c, w, p, st)
 
 @unsafe def smb_stream_head_uri(us: String & String, +s: Socket, smb: B.Smb, fid: List<&2, U32>, head: String, +kbps: U32, +max_read: U32, +size_lo: U32, +size_hi: U32, key: String, +boost: U32, st: N.Hold) -> IO(Maybe<&1, B.Smb>):
   (uri_name, uri_keep) = us
@@ -1135,12 +1081,11 @@ def fwd_more(smb: B.Smb, fid: List<&2, U32>, c: Socket, off_lo: U32, off_hi: U32
     # The player rewrites cache_pace while this body is open. Smooth mode
     # is a buffer cruise, so a pace snapped at the first byte stays wrong
     # for the rest of the file.
-    cfg : String <- S.read_file("config.tsv")
-    cfgb : String <- S.read_file("config.tsv")
-    +mode : U32 = S.cfg_get("cache_refresh", cfg)
-    +limit : U32 = S.cfg_get("bandwidth_kbps", cfgb)
-    cfgc : String <- S.read_file("config.tsv")
-    +pace0 : U32 = S.cfg_get("cache_pace", cfgc)
+    cfg : String <- S.cfg_text()
+    +sc : S.StreamCfg = S.cfg_stream(cfg)
+    +mode : U32 = S.sc_mode(sc)
+    +limit : U32 = S.sc_limit(sc)
+    +pace0 : U32 = S.sc_pace(sc)
     +pace : U32 = Bool.pick(U32, U32.is_eq(mode, 1), pace0, 32767)
     +live : U32 = pace_live(kbps, limit, pace)
     +p2 : Pump = Pump{uri, live, max_read, size_lo, size_hi, key, boost_sub(boost, len)}
@@ -1175,17 +1120,8 @@ def fwd_more(smb: B.Smb, fid: List<&2, U32>, c: Socket, off_lo: U32, off_hi: U32
     case False{}:
       fwd_more(smb, fid, c, off_lo, off_hi, rem_lo, rem_hi, p2, st)
 
-# Remember that this server rejected a READ above 64 KiB so the next
-# connection does not open with the same request and die at byte 0.
 @unsafe def note_shrink(big: Bool, +st: U32, +len: U32, +msg: String) -> IO(Unit):
-  match big:
-    case True{}:
-      do IO<Unit>:
-        w : Unit <- S.write_file("smb_read_cap.txt", "65536\n")
-        S.append_file("stream_trace.log", "shrink " ++ U32.show(st) ++ " " ++ U32.show(len) ++ " " ++ msg ++ "\n")
-    case False{}:
-      do IO<Unit>:
-        S.append_file("stream_trace.log", "fail " ++ U32.show(st) ++ " " ++ U32.show(len) ++ " " ++ msg ++ "\n")
+  IO.pure(Unit, Unit{})
 
 @unsafe def smb_fwd_failed(e: U32 & String, +len: U32, smb: B.Smb, fid: List<&2, U32>, c: Socket, off_lo: U32, off_hi: U32, rem_lo: U32, rem_hi: U32, p: Pump, st: N.Hold) -> IO(Fwd):
   (stc, msg) = e
