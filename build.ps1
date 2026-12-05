@@ -99,7 +99,7 @@ function Invoke-DesktopTests {
     # tests (foreign effects, live NAS) need an explicit flag.
     $names = @('t_chan', 't_domain', 't_uri', 't_display', 't_lrc',
                't_telemetry', 't_range', 't_db', 't_backup', 't_queue',
-               't_subs', 't_cruise', 't_browse', 't_engine', 't_store_db', 't_migrate')
+               't_subs', 't_cruise', 't_browse', 't_engine', 't_store_db', 't_migrate', 't_wal_format')
     if ($NetworkTests) {
         $names += @('t_smb', 't_smb1', 't_ftp', 't_dav', 't_store')
     }

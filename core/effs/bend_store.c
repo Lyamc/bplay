@@ -32,6 +32,12 @@ static int g_cap = 0;
 static char g_path[2048];
 static uint32_t g_lsn = 0;
 static int g_loaded = 0;
+static int g_create_settings = 0;
+static int g_create_profiles = 0;
+
+/* Same schema db.bend uses: columns k (TEXT primary) and v (TEXT). */
+static const char *SCHEMA_PAYLOAD =
+    "T1:kT4:TEXTT4:1110T1:vT4:TEXTT4:0000";
 
 static char *dup0(const char *s) {
     if (!s) s = "";
@@ -129,6 +135,8 @@ static void load_file(const char *path) {
     if (g_loaded && strcmp(g_path, path) == 0) return;
     entries_clear();
     g_lsn = 0;
+    g_create_settings = 0;
+    g_create_profiles = 0;
     snprintf(g_path, sizeof(g_path), "%s", path);
     g_loaded = 1;
 
@@ -158,9 +166,12 @@ static void load_file(const char *path) {
         const char *op = p1 + 1;
         const char *table = p2 + 1;
         char *payload = p3 + 1;
-        if (strcmp(op, "CREATE") == 0) continue;
-        if (strcmp(op, "TRUNCATE") == 0) { table_clear(table); continue; }
-        if (strcmp(op, "DELETE") == 0) {
+        if (strcmp(op, "CREATE") == 0) {
+            if (strcmp(table, "settings") == 0) g_create_settings = 1;
+            if (strcmp(table, "profiles") == 0) g_create_profiles = 1;
+            continue;
+        }
+        if (strcmp(op, "TRUNCATE") == 0) { table_clear(table); continue; }        if (strcmp(op, "DELETE") == 0) {
             entry_del(table, (uint32_t)strtoul(payload, NULL, 10));
             continue;
         }
@@ -209,6 +220,19 @@ static void make_payload(char *out, size_t cap, uint32_t rowid, const char *key,
     snprintf(out, cap, "%u|T%zu:%sT%zu:%s", rowid, strlen(key), key, strlen(val), val);
 }
 
+static int ensure_created(const char *path, const char *table) {
+    int *flag = NULL;
+    if (strcmp(table, "settings") == 0) flag = &g_create_settings;
+    else if (strcmp(table, "profiles") == 0) flag = &g_create_profiles;
+    if (!flag || *flag) return 0;
+    char line[512];
+    g_lsn++;
+    snprintf(line, sizeof(line), "%u|CREATE|%s|%s", g_lsn, table, SCHEMA_PAYLOAD);
+    if (append_line(path, line) != 0) return -1;
+    *flag = 1;
+    return 0;
+}
+
 JNIEXPORT jobjectArray JNICALL
 Java_app_bplay_data_BendPrefs_nativeLoad(JNIEnv *env, jclass cls, jstring path, jstring table) {
     (void)cls;
@@ -245,6 +269,14 @@ Java_app_bplay_data_BendPrefs_nativePut(JNIEnv *env, jclass cls, jstring path, j
     const char *v = (*env)->GetStringUTFChars(env, value, NULL);
     pthread_mutex_lock(&g_mu);
     load_file(p);
+    if (ensure_created(p, t) != 0) {
+        pthread_mutex_unlock(&g_mu);
+        (*env)->ReleaseStringUTFChars(env, path, p);
+        (*env)->ReleaseStringUTFChars(env, table, t);
+        (*env)->ReleaseStringUTFChars(env, key, k);
+        (*env)->ReleaseStringUTFChars(env, value, v);
+        return;
+    }
     Entry *e = entry_find(t, k);
     uint32_t rowid = e ? e->rowid : rowid_for(k);
     char payload[16384];
