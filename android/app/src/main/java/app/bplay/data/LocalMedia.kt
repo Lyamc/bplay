@@ -36,29 +36,28 @@ object LocalMedia {
         }
     }
 
-    /** Copies a content:// document into cacheDir/local and returns the file. */
-    suspend fun copyToCache(context: Context, uri: Uri, onName: (String) -> Unit = {}): File? =
-        withContext(Dispatchers.IO) {
-            try {
-                val name = displayName(context, uri) ?: "local-${System.currentTimeMillis()}"
-                onName(name)
-                val dir = File(context.cacheDir, "local").apply { mkdirs() }
-                val safe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_")
-                val dest = File(dir, safe)
-                if (dest.exists() && dest.length() > 0 && dest.length() == sizeOf(context, uri)) {
-                    return@withContext dest
-                }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
-                } ?: return@withContext null
-                dest
-            } catch (_: Exception) {
-                null
+    /**
+     * A seekable descriptor for a SAF document. The caller detaches it and
+     * hands the number to the native `bpfd://` stream; no full-file copy.
+     */
+    fun openFd(context: Context, uri: Uri): android.os.ParcelFileDescriptor? {
+        return try {
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return null
+                android.os.ParcelFileDescriptor.open(
+                    File(path),
+                    android.os.ParcelFileDescriptor.MODE_READ_ONLY,
+                )
+            } else {
+                context.contentResolver.openFileDescriptor(uri, "r")
             }
+        } catch (_: Exception) {
+            null
         }
+    }
 
     /**
-     * Copies an mpv screenshot into the gallery. Returns a human readable
+     * Copies a screenshot into the gallery. Returns a human readable
      * description of the destination.
      */
     suspend fun publishScreenshot(context: Context, file: File): String? =

@@ -59,6 +59,7 @@ import app.bplay.player.ExportWorker
 import app.bplay.player.ExportOptions
 import app.bplay.player.CropRegion
 import app.bplay.player.MpvController
+import app.bplay.player.NativeSmbStream
 import app.bplay.ui.components.ThumbnailCache
 import kotlin.math.roundToInt
 import app.bplay.player.PlaybackService
@@ -113,6 +114,15 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     // Export / transcode
     private var exportWorker: ExportWorker? = null
+
+    // Opaque token for the currently registered SMB stream (credentials never
+    // appear in the mpv URL). Revoked when playback stops or a new item loads.
+    private var activeSmbToken: String? = null
+
+    private fun revokeSmbToken() {
+        activeSmbToken?.let { runCatching { NativeSmbStream.revokeToken(it) } }
+        activeSmbToken = null
+    }
     private val _exportProgress = MutableStateFlow<String?>(null)
     val exportProgress: StateFlow<String?> = _exportProgress.asStateFlow()
 
@@ -259,6 +269,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         }
 
     private val endHandler: () -> Unit = {
+        revokeSmbToken()
         learnTrueDuration()
         when (prefs.settings.value.endAction) {
             "return" -> viewModelScope.launch {
@@ -1074,9 +1085,11 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
      * Reloading the file resets mpv's eof state so the ended overlay goes away. */
     fun replayCurrent() {
         val item = _queue.value.current ?: return
-        val url = resolveUrl(item) ?: return
-        _resumePrompt.value = null
-        controller.setMedia(url, item.title, 0.0)
+        viewModelScope.launch {
+            val url = resolvePlaybackUrl(item) ?: return@launch
+            _resumePrompt.value = null
+            controller.setMedia(url, item.title, 0.0)
+        }
     }
 
     // ------------------------------------------------------------------ casting
@@ -1448,6 +1461,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             }
             _loadError.value = loadError(title, message, item.uri)
         }
+        revokeSmbToken()
         controller.stop()
     }
 
@@ -1620,14 +1634,18 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         if (entry.dir) return
         if (entry.uri.startsWith("content://")) {
             viewModelScope.launch {
-                message("Preparing local file…")
-                val file = LocalMedia.copyToCache(context, Uri.parse(entry.uri))
-                if (file == null) {
+                message("Opening local file…")
+                val name = LocalMedia.displayName(context, Uri.parse(entry.uri)) ?: entry.name
+                val pfd = withContext(Dispatchers.IO) {
+                    LocalMedia.openFd(context, Uri.parse(entry.uri))
+                }
+                if (pfd == null) {
                     message("Could not read local file")
                     return@launch
                 }
+                val fd = pfd.detachFd()
                 startPlayback(
-                    listOf(MediaItem(file.absolutePath, entry.name, entry.kind, viaCore = false)),
+                    listOf(MediaItem("bpfd://$fd", name, entry.kind, viaCore = false)),
                     0,
                 )
             }
@@ -1838,7 +1856,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                     return@launch
                 }
             }
-            val url = resolveUrl(item)
+            val url = resolvePlaybackUrl(item)
             if (url == null) {
                 message("core offline — network shares unavailable")
                 _screen.value = Screen.Home
@@ -1916,6 +1934,83 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Playback URL for a media item. SMB files are handed to mpv as a native,
+     * seekable `bpsmb://` stream backed by libsmb2: one long-lived connection
+     * and file handle, local seeks, 256 KiB reads and locally parsed MKV cues.
+     * Other schemes (ftp/webdav) and previews keep using the core proxy.
+     */
+    private suspend fun resolvePlaybackUrl(item: MediaItem): String? {
+        if (!item.viaCore) return item.uri
+        if (!core.isReady()) return null
+        val scheme = item.uri.substringBefore("://", "").lowercase(Locale.US)
+        return try {
+            when (scheme) {
+                "smb", "smbs" -> runCatching {
+                    val info = api.smbInfo(item.uri)
+                    val (host, port) = splitHostPort(info.host, 445)
+                    val token = "smb" + System.nanoTime().toString(36)
+                    val rc = NativeSmbStream.addToken(
+                        token, host, port, info.share, info.path,
+                        info.user, info.pass, info.domain,
+                    )
+                    if (rc != 0) error("native token registration failed: $rc")
+                    installToken(token)
+                    "bpsmb://$token"
+                }.getOrElse { api.streamUrl(item.uri) }
+
+                "ftp", "ftps" -> runCatching {
+                    val info = api.smbInfo(item.uri)
+                    val (host, port) = splitHostPort(info.host, if (scheme == "ftps") 990 else 21)
+                    val token = "ftp" + System.nanoTime().toString(36)
+                    val rc = NativeSmbStream.addFtpToken(
+                        token, host, port, nativePath(info),
+                        info.user, info.pass, scheme == "ftps" || info.scheme == "ftps",
+                    )
+                    if (rc != 0) error("native FTP token registration failed: $rc")
+                    installToken(token)
+                    "bpftp://$token"
+                }.getOrElse { api.streamUrl(item.uri) }
+
+                "http", "https" -> runCatching {
+                    val info = api.smbInfo(item.uri)
+                    val (host, port) = splitHostPort(info.host, if (scheme == "https") 443 else 80)
+                    val token = "dav" + System.nanoTime().toString(36)
+                    val rc = NativeSmbStream.addDavToken(
+                        token, host, port, nativePath(info),
+                        info.user, info.pass, scheme == "https",
+                    )
+                    if (rc != 0) error("native WebDAV token registration failed: $rc")
+                    installToken(token)
+                    "bpdav://$token"
+                }.getOrElse { api.streamUrl(item.uri) }
+
+                else -> api.streamUrl(item.uri)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun installToken(token: String) {
+        revokeSmbToken()
+        activeSmbToken = token
+    }
+
+    private fun nativePath(info: app.bplay.data.SmbInfo): String {
+        val base = info.path.trimStart('/')
+        return if (info.share.isBlank()) "/" + base else "/" + info.share + "/" + base
+    }
+
+    private fun splitHostPort(raw: String, defaultPort: Int): Pair<String, Int> {
+        val cut = raw.lastIndexOf(':')
+        if (cut > 0) {
+            val port = raw.substring(cut + 1).toIntOrNull()
+            if (port != null && port in 1..65535) return raw.substring(0, cut) to port
+        }
+        return raw to defaultPort
     }
 
     private fun loadSubtitles(item: MediaItem) {
@@ -2092,6 +2187,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         savedState["restore"] = false
         saveProgress()
         endChipSession()
+        revokeSmbToken()
         controller.stop()
         clearNavStack()
         _screen.value = Screen.Home
@@ -2117,6 +2213,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun closePlayback() {
         savedState["restore"] = false
         saveProgress()
+        revokeSmbToken()
         PlayerHolder.peek()?.stop()
         stopPlaybackService()
         PlayerHolder.release()
@@ -2468,16 +2565,17 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun openIncoming(uri: Uri) {
         when (uri.scheme?.lowercase(Locale.US)) {
             "content" -> viewModelScope.launch {
-                message("Preparing local file…")
+                message("Opening shared file…")
                 val name = LocalMedia.displayName(context, uri)
                     ?: "Shared media"
-                val file = LocalMedia.copyToCache(context, uri)
-                if (file == null) {
+                val pfd = withContext(Dispatchers.IO) { LocalMedia.openFd(context, uri) }
+                if (pfd == null) {
                     message("Could not read file")
                     return@launch
                 }
+                val fd = pfd.detachFd()
                 startPlayback(
-                    listOf(MediaItem(file.absolutePath, name, kindForName(name), viaCore = false)),
+                    listOf(MediaItem("bpfd://$fd", name, kindForName(name), viaCore = false)),
                     0,
                 )
             }

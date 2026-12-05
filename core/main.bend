@@ -291,7 +291,19 @@ def h_config_set(s: Socket, +data: String, +query: String, +body: String) -> IO(
     case True{}:
       h_subtitles(s, data, query, body)
     case False{}:
+      chk_smbinfo(s, data, path, query, body, head, jobs, String.eq(path, "/api/smbinfo"))
+
+@unsafe def chk_smbinfo(s: Socket, +data: String, +path: String, +query: String, +body: String, +head: String, jobs: Chan(V.Job), hit: Bool) -> IO(Unit):
+  match hit:
+    case True{}:
+      h_smbinfo(s, data, query)
+    case False{}:
       chk_stream(s, data, path, query, body, head, jobs, String.eq(path, "/api/stream"))
+
+@unsafe def h_smbinfo(s: Socket, +data: String, +query: String) -> IO(Unit):
+  do IO<Unit>:
+    +uri : String = A.param(query, "", "uri", "")
+    V.smbinfo_uri(s, data, uri)
 
 @unsafe def chk_stream(s: Socket, +data: String, +path: String, +query: String, +body: String, +head: String, jobs: Chan(V.Job), hit: Bool) -> IO(Unit):
   match hit:

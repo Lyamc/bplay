@@ -1,115 +1,115 @@
 # BPlay
 
-BPlay is an Android media player for local files and network shares. The
-Kotlin/Compose app owns the UI and playback; a small native process written in
-[Bend](https://bend-lang.org/) (`bpcore`) browses shares and serves media to
-the player over a loopback HTTP proxy.
+BPlay is an Android media player for local files and LAN shares, built
+Bend-first: the core logic, verification and native stream effects live in
+`core/`, and the Android app is a thin UI/OS shell. Playback never goes through
+a child process or loopback HTTP for in-app calls.
 
 ```
-  Android app (app.bplay)                       bpcore (Bend)
-  -------------------------                       -------------
-  Compose screens                                 httpd.bend   HTTP/1.1, one task/connection
-  AppViewModel                                    api.bend     request parse, token, Range
-  CoreApi  <-- HTTP on 127.0.0.1:<ephemeral> --->  store.bend   shares/history/playlist/config
-  MpvController (libmpv)                          serve.bend   SMB2 / FTP / WebDAV byte pump
-  PlaybackService (foreground)
+Android shell                         native effects (core/effs/)
+-------------                         ---------------------------
+Compose screens                       stream_smb.c   async SMB2 pipeline + pool
+AppViewModel / MpvController          stream_fd.c    bpfd://pread64 (SAF, no copy)
+NativeSmbStream (JNI tokens)          stream_ftp.c   bpftp:// 64-bit REST
+libmpv via MpvNative (JNI)            stream_dav.c   bpdav:// HTTP Range / TLS
+                                      mpv_host.c     direct libmpv C API
+                                      mpv_jni.c      MpvNative JNI
+                                      host_abi.c     in-process engine ABI
 ```
 
-Network files are never opened as `smb://` by mpv. The app hands mpv a URL like
-`http://127.0.0.1:<port>/api/stream?uri=<opaque>`, and `bpcore` opens the
-backend, answers with `206 Partial Content`, and forwards the requested range.
+`smb://` playback resolves the share once through the core, registers the
+credentials under an opaque token, and hands mpv `bpsmb://<token>`. The native
+stream uses 2–4 concurrent `smb2_pread_async()` reads with a completed-chunk
+ring, a session/tree pool, a `cancel_fn` self-pipe, and a transparent 64 KiB
+fallback. `bpsmb://` URLs contain no credentials.
+
+Local `content://` files open as `bpfd://<detached-fd>` and are read with
+`pread64`; nothing is copied into the cache. FTP/WebDAV play through
+`bpftp://` / `bpdav://` with 64-bit offsets.
 
 ## Repository layout
 
 | Path | Role |
 | --- | --- |
-| `android/` | Kotlin + Compose application (Gradle project, `minSdk 28`) |
-| `android/app/src/main/java/app/bplay/` | UI, view-model, player and data clients |
-| `core/` | Bend sources for `bpcore` (`main.bend` is the entry point) |
-| `docs/API.md` | HTTP contract between the app and the core |
-| `docs/ARCHITECTURE.md` | Design notes and data flow |
-| `docs/NETWORK_PLAYBACK.md` | Startup/seek/EOF performance notes |
-| `build_dev.ps1` | Development build helper (PowerShell, Windows host) |
-| `_bendviz/` | Standalone Bend visualizer experiment; not on the playback path |
+| `android/` | Kotlin + Compose application (`minSdk 28`) |
+| `core/` | Bend modules, tests and the legacy core entry (`main.bend`) |
+| `core/effs/` | Portable C11 native effects |
+| `LAWS.bend` | Architectural invariants and formal specs |
+| `PROOF.bend` | Mechanical proofs (`bend PROOF.bend`) |
+| `docs/` | Architecture, network playback notes, benchmarks, API |
+| `build.ps1` | Unified build (proofs, cached effects, APK) |
+| `tools/bench_stream.bend` | Headless benchmark driver |
 
-The core imports a shared Bend SMB library from `../../networking/bnet/bnet_smb`
-relative to this directory. That repository must be checked out next to this
-one for the core build to work (or provide the equivalent modules and adjust
-the import paths).
+The legacy core imports `../../networking/bnet/bnet_smb`; that checkout must be
+next to this one (or provide equivalent modules and adjust the import paths).
 
 ## Requirements
 
 - JDK 17+
-- Android SDK (API 36 compile SDK) and NDK with a `clang` toolchain
-- Android Gradle Plugin / Gradle wrapper (included)
+- Android SDK (compile SDK 36) and NDK with clang
 - Bend compiler (`bend`) on `PATH`
-- Python 3 (used by the build script for a generated-source patch)
-- The shared Bend SMB library described above
-
-The Gradle build pulls `libmpv` from Maven (`dev.jdtech.mpv:libmpv`) and does
-not require a local mpv checkout.
+- `libsmb2` for `arm64-android` (vcpkg port) and mpv headers
+- The shared Bend SMB library above
 
 ## Building
 
-Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) to your Android SDK, then from the
-repository root:
+```powershell
+# Debug APK, cached native core and effects
+.\build.ps1
+
+# Proofs + desktop smoke tests + debug APK
+.\build.ps1 -Check
+
+# Native effects only (fast C iteration)
+.\build.ps1 -EffectsOnly -SkipAndroid -SkipProofs
+
+# Faster -O0 Bend core
+.\build.ps1 -FastCore
+```
+
+Environment overrides (all optional):
+
+| Variable | Purpose |
+| --- | --- |
+| `ANDROID_HOME` / `ANDROID_SDK_ROOT` | Android SDK |
+| `ANDROID_NDK_HOME` / `CLANG` | NDK toolchain |
+| `VCPKG_ROOT` / `SMB2_ROOT` | libsmb2 for arm64-android |
+| `MPV_INCLUDE_DIR` | mpv headers (`mpv/stream_cb.h`) |
+| `MPV_ANDROID_AAR` | libmpv AAR (defaults to the Gradle cache) |
+
+C effects are compiled to `_tmp/*.o` and cached by source+header hash; a C-only
+edit relinks in seconds. Bend edits regenerate the generated C once.
+
+`build_dev.ps1` and `build_native.ps1` remain as compatibility shims that call
+`build.ps1`.
+
+## Verification
 
 ```powershell
-# Optimised (-O2) native core + debug APK
-.\build_dev.ps1
-
-# Faster -O0 core (compiles quickly, slower at runtime)
-.\build_dev.ps1 -FastCore
-
-# Force a native-core rebuild even if sources are unchanged
-.\build_dev.ps1 -ForceCore
+bend PROOF.bend --check-only   # must print ALL PROOFS CHECK
+bend PROOF.bend                # runtime property suite
+bend core/t_domain.bend        # storage model smoke test
+bend core/t_uri.bend           # URI classification/join/parent
+bend core/t_telemetry.bend     # bounded telemetry ring
 ```
-
-The script hashes the Bend sources and only regenerates/recompiles
-`libbpcore.so` when they change; Kotlin changes go through Gradle's incremental
-build. Debug APK output:
-
-```
-android/app/build/outputs/apk/debug/app-debug.apk
-```
-
-To install on a connected device:
-
-```powershell
-adb install -r android\app\build\outputs\apk\debug\app-debug.apk
-```
-
-If your SDK layout differs, set `CLANG` to the full path of the NDK `clang`
-executable. Create `android/local.properties` with `sdk.dir=<path to SDK>` if
-Android Studio/Gradle cannot discover the SDK (this file is gitignored).
 
 ## Configuration and credentials
 
-Shares are added in the app UI. The core stores share definitions, history and
-playlist data in its own data directory. Passwords are stored separately from
-the share list and are never included in settings backups.
+Shares are added in the app UI. Network credentials stay in the core store and
+in the native token table; playback URLs carry only an opaque token. Settings
+backups omit passwords.
 
-The core generates a per-install bearer token on first launch. Loopback
-requests from the app are allowed automatically; LAN clients must present the
-token (`X-BPlay-Token` header or `token` query parameter) when using the
-streaming endpoints. See `docs/API.md`.
+The legacy core still generates a per-install bearer token for its optional
+HTTP API (DLNA casting and diagnostics). In-app calls do not use it.
 
-## Security notes
+## Known limitations / remaining migration
 
-- Do not commit real share passwords, tokens or device data. Runtime files
-  (`*.tsv`, `media_token`, `config.tsv`) and local properties are gitignored.
-- The debug APK isSigned with the default debug key and is not for release.
-- `core/t_*.bend` files are standalone smoke tests with placeholder hosts and
-  credentials; supply your own values locally before running them.
-
-## Known limitations
-
-- ARM64 (`arm64-v8a`) is the only packaged native core target.
-- The core streams one 64 KiB SMB READ at a time; some NAS servers close the
-  session on larger READs. Each HTTP range is capped to keep the stream alive.
-- WebDAV over HTTPS is not implemented yet.
-- Files with very large embedded attachments (e.g. tens of MB of subtitle
-  fonts) take proportionally longer to open over a slow network.
-
-See `docs/NETWORK_PLAYBACK.md` for the rationale behind the buffering and
-range settings.
+- Storage is still `SharedPreferences` + TSV; the `bdb` migration (`core/db.bend`)
+  is Phase 2.
+- `PreviewPlayer` and `ExportWorker` still use the MPVLib AAR; the main player
+  now uses the direct `MpvNative`/`mpv_host.c` host.
+- HTTPS WebDAV uses Android's platform TLS through `TlsBridge`; a desktop host
+  must provide its own `bp_tls_*` implementation.
+- The benchmark table in `docs/BENCHMARKS.md` needs the device/NAS run to fill
+  the VLC columns.
+- ARM64 (`arm64-v8a`) is the only packaged native target.

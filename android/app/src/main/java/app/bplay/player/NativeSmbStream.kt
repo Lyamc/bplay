@@ -1,0 +1,56 @@
+package app.bplay.player
+
+/**
+ * Opaque stream-token registration for the native stream effects.
+ *
+ * `core/effs/stream_smb.c` (and `stream_ftp.c` / `stream_dav.c`) register
+ * `bpsmb://`, `bpftp://` and `bpdav://` on the mpv handle through
+ * `mpv_host.c`; this object only stores credentials under a token so the URL
+ * handed to mpv never contains a password.
+ *
+ *  - `bpsmb://<token>`: async pipelined libsmb2, local seeks, pooled sessions
+ *  - `bpftp://<token>` / `bpdav://<token>`: 64-bit seekable FTP/WebDAV
+ */
+object NativeSmbStream {
+    init {
+        System.loadLibrary("bpstream")
+    }
+
+    /**
+     * Register credentials under an opaque token. The playback URL becomes
+     * `bpsmb://<token>`, so passwords never appear in UI state or mpv logs.
+     * Returns 0 on success.
+     */
+    external fun addToken(
+        token: String,
+        host: String,
+        port: Int,
+        share: String,
+        path: String,
+        user: String,
+        pass: String,
+        domain: String,
+    ): Int
+
+    external fun revokeToken(token: String)
+
+    external fun addFtpToken(
+        token: String,
+        host: String,
+        port: Int,
+        path: String,
+        user: String,
+        pass: String,
+        tls: Boolean,
+    ): Int
+
+    external fun addDavToken(
+        token: String,
+        host: String,
+        port: Int,
+        path: String,
+        user: String,
+        pass: String,
+        tls: Boolean,
+    ): Int
+}

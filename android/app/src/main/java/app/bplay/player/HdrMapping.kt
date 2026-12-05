@@ -60,33 +60,58 @@ object HdrMapping {
     }
 
     fun apply(lib: MPVLib, context: Context, s: Settings, videoHdr: Boolean) {
+        applyCommon(
+            context, s, videoHdr,
+            { n, v -> lib.setOptionString(n, v) },
+            { n, v -> lib.setPropertyString(n, v) },
+            { n, v -> lib.setPropertyDouble(n, v) },
+        )
+    }
+
+    fun apply(lib: MpvNative, context: Context, s: Settings, videoHdr: Boolean) {
+        applyCommon(
+            context, s, videoHdr,
+            { n, v -> lib.setOptionString(n, v) },
+            { n, v -> lib.setPropertyString(n, v) },
+            { n, v -> lib.setPropertyDouble(n, v) },
+        )
+    }
+
+    private fun applyCommon(
+        context: Context,
+        s: Settings,
+        videoHdr: Boolean,
+        setOption: (String, String) -> Unit,
+        setString: (String, String) -> Unit,
+        setDouble: (String, Double) -> Unit,
+    ) {
         val screenHdr = screenIsHdr(context)
         val algo = if (s.toneMapHdr) s.toneMapping else "clip"
-        runCatching { lib.setOptionString("tone-mapping", algo) }
-        runCatching { lib.setPropertyString("tone-mapping", algo) }
+        runCatching { setOption("tone-mapping", algo) }
+        runCatching { setString("tone-mapping", algo) }
 
         // Inverse mapping only expands SDR into a screen that can show HDR.
         val inverse = s.inverseToneMap && screenHdr && !videoHdr
         val inverseName = if (inverse) "yes" else "no"
-        runCatching { lib.setOptionString("inverse-tone-mapping", inverseName) }
-        runCatching { lib.setPropertyString("inverse-tone-mapping", inverseName) }
+        runCatching { setOption("inverse-tone-mapping", inverseName) }
+        runCatching { setString("inverse-tone-mapping", inverseName) }
 
         if (inverse) {
             val trc = targetTrc(context)
             val peak = screenPeakNits(context)
-            runCatching { lib.setOptionString("target-trc", trc) }
-            runCatching { lib.setPropertyString("target-trc", trc) }
-            runCatching { lib.setOptionString("target-prim", "bt.2020") }
-            runCatching { lib.setPropertyString("target-prim", "bt.2020") }
-            runCatching { lib.setOptionString("target-peak", peak.toString()) }
-            runCatching { lib.setPropertyDouble("target-peak", peak) }
+            runCatching { setOption("target-trc", trc) }
+            runCatching { setString("target-trc", trc) }
+            runCatching { setOption("target-prim", "bt.2020") }
+            runCatching { setString("target-prim", "bt.2020") }
+            runCatching { setOption("target-peak", peak.toString()) }
+            runCatching { setDouble("target-peak", peak) }
         } else {
-            runCatching { lib.setOptionString("target-trc", "auto") }
-            runCatching { lib.setPropertyString("target-trc", "auto") }
-            runCatching { lib.setOptionString("target-prim", "auto") }
-            runCatching { lib.setPropertyString("target-prim", "auto") }
-            runCatching { lib.setOptionString("target-peak", "auto") }
-            runCatching { lib.setPropertyString("target-peak", "auto") }
+            runCatching { setOption("target-trc", "auto") }
+            runCatching { setString("target-trc", "auto") }
+            runCatching { setOption("target-prim", "auto") }
+            runCatching { setString("target-prim", "auto") }
+            runCatching { setOption("target-peak", "auto") }
+            runCatching { setString("target-peak", "auto") }
         }
     }
 

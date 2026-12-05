@@ -1,5 +1,15 @@
 # Network playback performance
 
+> **Current implementation (Phase 1).** SMB playback now runs through
+> `core/effs/stream_smb.c`: 2–4 concurrent `smb2_pread_async()` reads into a
+> completed-chunk ring, a session/tree pool, a `cancel_fn` self-pipe, and a
+> transparent 64 KiB fallback. The stop-and-wait numbers below are the
+> **pre-change baseline** kept for comparison; re-run
+> `tools/bench_stream.bend` and record the results in `docs/BENCHMARKS.md`.
+> Local SAF files use `bpfd://` (no cache copy); FTP/WebDAV use the native
+> `bpftp://` / `bpdav://` effects. The legacy HTTP proxy remains only for
+> browse/previews/diagnostics until Phases 3–4 land.
+
 Evaluation of first load, seek, and near-EOF playback on the current
 architecture (`docs/ARCHITECTURE.md`). Measurements were attempted with
 `adb` against a device on the local network, but wireless debugging may
@@ -13,15 +23,93 @@ then the script in [On-device protocol](#on-device-protocol).
 
 ## What the player actually does
 
-Network media is never opened as `smb://` by mpv. The app always loads
+### SMB: native, seekable stream
+
+`smb://` media is no longer proxied through HTTP Range. `AppViewModel`
+resolves the opaque URI once via `GET /api/smbinfo` and hands mpv a
+`bpsmb://` URL. `core/effs/stream_smb.c` registers that protocol with
+`mpv_stream_cb_add_ro()` and services it from **one long-lived libsmb2
+context and file handle**:
+
+- **Native SMB access** – libsmb2 (the same client VLC uses) runs in the
+  player process; there is no HTTP layer between mpv and the file.
+- **Seek = local lseek** – `smb2_lseek()` changes an offset locally; no TCP
+  packet, HTTP request, or SMB CREATE is sent for a seek. mpv's demuxer owns
+  the file pointer and parses Matroska cues locally.
+- **256 KiB reads** – a worker thread pipelines 256 KiB READs into a read-ahead
+  window (with a 64 KiB reconnect fallback for servers that FIN larger READs).
+- **No metadata over the network per seek** – the demuxer reads headers/cues
+  from the same seekable handle instead of issuing fresh ranges.
+
+The HTTP proxy in `core/serve.bend` remains for FTP/WebDAV, previews and
+preflight probes only. The analysis in the rest of this document describes
+that legacy proxy path and is kept as a record of why the native path was
+added.
+
+Zero-copy: mpv's `stream_cb` read callback fills a **caller-owned** buffer.
+Setting `--stream-buffer-size=262144` makes mpv call `fill_buffer()` with a
+256 KiB buffer, and `stream_read_unbuffered()` writes straight into it. The
+bridge passes that exact pointer to `smb2_read()`, so libsmb2 reads SMB data
+directly into mpv's buffer — there is no private read-ahead window and no
+`memcpy` in the bridge. The I/O runs on the bridge's worker thread, so the
+demuxer thread only waits on a condition variable. (mpv still copies from
+its own ring buffer into the lavf demuxer; that is internal to mpv.)
+
+### Measured on device (2026-11-30)
+
+Standalone arm64 libsmb2 test against the NAS, one session/fid:
 
 ```
-http://127.0.0.1:<core-port>/api/stream?uri=<opaque>
+connect=0 (58 ms)
+open ok size=45508323 (77 ms)
+read256=262144 (58 ms)
+lseek=20971520 (0 ms) cur=20971520
+read_after_seek=262144 (60 ms)
+total=205 ms
 ```
 
-mpv’s HTTP client issues `Range` requests. The core answers `206` with
-`Connection: close`, then opens a **fresh** SMB/FTP/DAV session and
-forwards bytes until mpv hangs up (seek, stop, or EOF).
+App-level logcat (`bpsmb` bridge + mpv), 43 MB MP4 over SMB:
+
+```
+mpv  [stream_callback] Opening bpsmb://...
+bpsmb open 192.0.2.10://share/sample.mp4 size=45508323 chunk=262144
+mpv  Opening done: bpsmb://...   (222 ms after open)
+mpv  event: file-loaded          (291 ms after open)
+```
+
+Seek from ~6 MB to ~33 MB while playing:
+
+```
+[lavf] queuing seek to 511.221 -> seek done   (same millisecond)
+[stream_callback] stream level seek from 6030493 to 33579777
+[cplayer] first video frame after restart shown   (+74 ms)
+[cplayer] playback restart complete @511.23       (+217 ms)
+```
+
+No second `bpsmb open` and no new SMB connection were logged for the seek:
+the seek was a local offset change on the existing file pointer.
+
+Zero-copy verification (same logcat, first reads):
+```
+bpsmb read[1] nbytes=262144 cap=262144 mpv_buf=0xb4000070d214f000 -> smb2_read DIRECT
+bpsmb smb2_read DIRECT buf=0xb4000070d214f000 len=262144 n=262144 (no intermediate buffer)
+```
+The pointer passed to mpv and the pointer written by libsmb2 are identical;
+there is no `memcpy()` call in `stream_smb.c` (the word appears only in comments).
+
+Local cue indexing (MKV, 985 MB, same native stream):
+```
+bpsmb open ... size=984901258 chunk=262144 (zero-copy bridge)
+[mkv] Seeking to 984887724 to read header element 0x1043a770.
+[stream_callback] stream level seek from 262144 to 984887724
+[mkv] Seeking to 984888425 to read header element 0x1c53bb6b.
+[mkv] Parsing cues...
+[stream_callback] stream level seek from 984901258 to 2071
+[demux] Detected file format: Matroska
+event: file-loaded
+```
+matroska/lavf seeks to the Cues element and parses it over the one local,
+seekable handle — no HTTP Range request and no extra SMB connection.
 
 Default mpv network buffer (`MpvController.applyVideoSettings`):
 
