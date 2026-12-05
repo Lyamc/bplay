@@ -46,7 +46,7 @@ already wired in this tree versus still on the migration path.
 | FTP / WebDAV playback | **Wired through the native effects** for `ftp://`, `ftps://`, `http(s)://` media; HTTPS uses Android's platform TLS via `TlsBridge` | supply `bp_tls_*` on desktop |
 | mpv host | **Wired for the main player.** `MpvController` uses `MpvNative` + `mpv_host.c`; no reflection or MPVLib wrapper | move PreviewPlayer/ExportWorker to the same host |
 | Storage | **Core + Android settings are in `bplay.wal`.** `store.bend` uses `core/db.bend`; `AppPrefs`/`ProfileStore` use `BendPrefs`, which appends the same bdb WAL records from JNI. Legacy SharedPreferences are imported once | remove `CoreProcess`/`CoreApi` once browse/history requests move in-process |
-| Business logic | `engine_cmd.bend` handles `ping`, `history.*`, `shares.list`, `playlist.list`; `engine_loop.bend` + `engine_ipc.c` provide the in-process loop; `BPlayEngine` JNI calls it | wire AppViewModel/BackupManager, then delete `CoreApi`/`CoreProcess`; needs device validation |
+| Business logic | `engine_cmd.bend` handles `ping`, shares/history/playlist CRUD; `engine_browse.bend` is ready but not linked yet; `engine_loop.bend` + `engine_ipc.c` run in-process; `BPlayEngine` JNI calls it | validate on a debug device, link browse, then delete `CoreApi`/`CoreProcess` |
 | Telemetry | pure `core/telemetry.bend` ring + proof/test | feed from native effects |
 | UI shell | Compose + `PlaybackService` | Phase 5 thin shell |
 

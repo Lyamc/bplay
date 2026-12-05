@@ -38,6 +38,7 @@ import app.bplay.player.PlayerChips
 import app.bplay.data.LocalMedia
 import app.bplay.data.MediaItem
 import app.bplay.data.PendingShareAuth
+import app.bplay.data.PlaylistEntry
 import java.net.InetAddress
 import app.bplay.data.QueueState
 import app.bplay.data.Settings
@@ -90,6 +91,49 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     private val context = app.applicationContext
     private val core = CoreProcess(context)
     private val api = CoreApi(core)
+
+    // In-process engine first, loopback HTTP core as fallback until the engine
+    // loop has been validated on a device.
+    private suspend fun browseData(uri: String): app.bplay.data.BrowseResponse =
+        app.bplay.data.BendApi.browse(uri) ?: api.browse(uri)
+
+    private suspend fun sharesData(): List<Share> =
+        app.bplay.data.BendApi.shares() ?: api.shares()
+
+    private suspend fun historyData(limit: Int = 50): List<HistoryItem> =
+        app.bplay.data.BendApi.history(limit) ?: api.history(limit)
+
+    private suspend fun playlistData(): List<PlaylistEntry> =
+        app.bplay.data.BendApi.playlist() ?: api.playlist()
+
+    private suspend fun addShareData(draft: ShareDraft, id: String? = null): String =
+        app.bplay.data.BendApi.addShare(draft, id.orEmpty()) ?: api.addShare(draft, id)
+
+    private suspend fun deleteShareData(id: String) {
+        if (!app.bplay.data.BendApi.deleteShare(id)) api.deleteShare(id)
+    }
+
+    private suspend fun putHistoryData(uri: String, title: String, pos: Double, dur: Double) {
+        if (!app.bplay.data.BendApi.putHistory(uri, title, pos, dur))
+            api.putHistory(uri, title, pos, dur)
+    }
+
+    private suspend fun deleteHistoryData(uri: String, title: String) {
+        if (!app.bplay.data.BendApi.deleteHistory(uri, title)) api.deleteHistory(uri, title)
+    }
+
+    private suspend fun clearHistoryData() {
+        if (!app.bplay.data.BendApi.clearHistory()) api.clearHistory()
+    }
+
+    private suspend fun playlistAddData(item: MediaItem) {
+        if (!app.bplay.data.BendApi.playlistAdd(item)) api.playlistAdd(item)
+    }
+
+    private suspend fun playlistClearData() {
+        if (!app.bplay.data.BendApi.playlistClear()) api.playlistClear()
+    }
+
     private val historyThumbs = HistoryThumbnails(context)
     val libraryMetadata = LibraryMetadata()
     val castController = CastController()
@@ -150,7 +194,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         val dirUri = uri.substring(0, cut) + "/"
         viewModelScope.launch {
             val entries = try {
-                api.browse(dirUri).entries.filter { !it.dir }.sortedBy { it.name.lowercase(Locale.US) }
+                browseData(dirUri).entries.filter { !it.dir }.sortedBy { it.name.lowercase(Locale.US) }
             } catch (e: Exception) {
                 message("Could not list folder: ${e.message}")
                 return@launch
@@ -169,7 +213,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun startFolderPlaylist(uri: String) {
         viewModelScope.launch {
             val entries = try {
-                api.browse(uri).entries.filter { !it.dir }.sortedBy { it.name.lowercase(Locale.US) }
+                browseData(uri).entries.filter { !it.dir }.sortedBy { it.name.lowercase(Locale.US) }
             } catch (e: Exception) {
                 message("Could not list folder: ${e.message}")
                 return@launch
@@ -597,8 +641,8 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             for (h in _history.value) {
                 val next = mapUri(h.uri)
                 if (next == h.uri) continue
-                runCatching { api.deleteHistory(h.uri, h.title) }
-                runCatching { api.putHistory(next, h.title, h.pos, h.dur) }
+                runCatching { deleteHistoryData(h.uri, h.title) }
+                runCatching { putHistoryData(next, h.title, h.pos, h.dur) }
             }
             prefs.update { s ->
                 s.copy(favourites = s.favourites.map { it.copy(uri = mapUri(it.uri)) })
@@ -718,6 +762,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun startCore() {
         viewModelScope.launch {
             _coreState.value = CoreUiState(CorePhase.Starting)
+            if (BuildConfig.DEBUG) app.bplay.data.BendApi.start(context)
             val ok = core.start()
             if (!ok) {
                 _coreState.value = CoreUiState(
@@ -748,7 +793,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun refreshShares() {
         if (!core.isReady()) return
         viewModelScope.launch {
-            runCatching { api.shares() }
+            runCatching { sharesData() }
                 .onSuccess {
                     _shares.value = mergeShares(it)
                     resolveShareHosts()
@@ -836,14 +881,14 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         prefs.update { it.copy(historyEnabled = enabled) }
         if (!enabled) {
             _history.value = emptyList()
-            if (core.isReady()) viewModelScope.launch { runCatching { api.clearHistory() } }
+            if (core.isReady()) viewModelScope.launch { runCatching { clearHistoryData() } }
         } else refreshHistory()
     }
 
     fun clearHistory() {
         _history.value = emptyList()
         if (core.isReady()) viewModelScope.launch {
-            runCatching { api.clearHistory() }
+            runCatching { clearHistoryData() }
             message("History cleared")
         }
     }
@@ -856,7 +901,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             return
         }
         viewModelScope.launch {
-            runCatching { api.history(50) }
+            runCatching { historyData(50) }
                 .onSuccess { items ->
                     var kept = dedupeHistory(items)
                     if (s.historyRetentionHours > 0) {
@@ -864,7 +909,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                             s.historyRetentionHours * 3600L * 1000L
                         val expired = kept.filter { it.at > 0 && it.at < cutoff }
                         kept = kept.filterNot { it.at > 0 && it.at < cutoff }
-                        expired.forEach { runCatching { api.deleteHistory(it.uri, it.title) } }
+                        expired.forEach { runCatching { deleteHistoryData(it.uri, it.title) } }
                     }
                     _history.value = kept
                 }
@@ -895,7 +940,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
      */
     private suspend fun refreshSharesAfterWrite(expectedId: String? = null, removedId: String? = null) {
         repeat(6) { attempt ->
-            val list = runCatching { api.shares() }.getOrNull()
+            val list = runCatching { sharesData() }.getOrNull()
             if (list != null
                 && (expectedId == null || list.any { it.id == expectedId })
                 && (removedId == null || list.none { it.id == removedId })
@@ -914,7 +959,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
      * through that list made saves fail (and the dialog stay open) even when
      * the write succeeded, so just write and trust the response.
      */
-    private suspend fun storeShare(draft: ShareDraft): String = api.addShare(draft)
+    private suspend fun storeShare(draft: ShareDraft): String = addShareData(draft)
 
     private fun shareFrom(id: String, d: ShareDraft) = Share(
         id = id, name = d.name, scheme = d.scheme,
@@ -951,7 +996,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                 onDone(true, "Share updated")
                 // Retire the old record in the background so the dialog closes at once.
                 delay(600)
-                runCatching { api.deleteShare(oldId) }
+                runCatching { deleteShareData(oldId) }
                 deletedIds += oldId
                 refreshSharesAfterWrite(expectedId = newId, removedId = oldId)
             } catch (e: Exception) {
@@ -964,7 +1009,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun deleteShare(share: Share) {
         viewModelScope.launch {
             try {
-                api.deleteShare(share.id)
+                deleteShareData(share.id)
                 deletedIds += share.id
                 _shares.value = _shares.value.filterNot { it.id == share.id }
                 message("Deleted ${share.name}")
@@ -1011,7 +1056,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                 share = shareName,
             )
             val id = try {
-                api.addShare(draft)
+                addShareData(draft)
             } catch (e: Exception) {
                 message("Could not open host: ${e.message}")
                 return@launch
@@ -1036,7 +1081,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                 // Don't verify through /api/shares here: the core can return a
                 // stale list right after a write and falsely report failure.
                 // Reuse the original id so RECENT/favourite URIs stay valid.
-                val newId = api.addShare(draft, pending.oldId)
+                val newId = addShareData(draft, pending.oldId)
                 _shares.value = _shares.value.filterNot { it.id == pending.oldId } +
                     shareFrom(newId, draft)
                 _authRequest.value = null
@@ -1191,7 +1236,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     /** Refresh the playlist and library data from the core. */
     fun refreshLibrary() {
         viewModelScope.launch {
-            runCatching { api.playlist() }
+            runCatching { playlistData() }
                 .onSuccess { _playlist.value = it }
                 .onFailure { message("playlist: ${it.message}") }
         }
@@ -1200,7 +1245,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     /** Add an item to the core's saved playlist. */
     fun addToPlaylist(item: MediaItem) {
         viewModelScope.launch {
-            runCatching { api.playlistAdd(item) }
+            runCatching { playlistAddData(item) }
                 .onSuccess {
                     message("Added to playlist")
                     refreshLibrary()
@@ -1211,7 +1256,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     fun clearPlaylist() {
         viewModelScope.launch {
-            runCatching { api.playlistClear() }
+            runCatching { playlistClearData() }
                 .onSuccess {
                     _playlist.value = emptyList()
                     message("Playlist cleared")
@@ -1271,7 +1316,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         viewModelScope.launch {
             val existing = _history.value.firstOrNull { it.uri == entry.uri }
             val duration = if ((existing?.dur ?: 0.0) > 0.0) existing!!.dur else 1.0
-            runCatching { api.putHistory(entry.uri, entry.name, duration, duration) }
+            runCatching { putHistoryData(entry.uri, entry.name, duration, duration) }
             refreshHistory()
             message("Marked as played")
         }
@@ -1377,7 +1422,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             // (file-read race). Retry those transient failures before surfacing.
             repeat(3) { attempt ->
                 try {
-                    val r = api.browse(uri)
+                    val r = browseData(uri)
                     if (generation != browseGeneration) return@launch
                     browseCache[uri] = r
                     browseCacheAt[uri] = SystemClock.elapsedRealtime()
@@ -1733,7 +1778,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun removeHistory(item: HistoryItem) {
         viewModelScope.launch {
             try {
-                api.deleteHistory(item.uri, item.title)
+                deleteHistoryData(item.uri, item.title)
                 val key = historyKey(item)
                 _history.value = _history.value.filterNot { historyKey(it) == key }
             } catch (e: Exception) {
@@ -2091,7 +2136,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         if (!item.viaCore) return
         if (!prefs.settings.value.historyEnabled) return
         viewModelScope.launch {
-            runCatching { api.putHistory(item.uri, item.title, s.position, s.duration) }
+            runCatching { putHistoryData(item.uri, item.title, s.position, s.duration) }
         }
     }
 

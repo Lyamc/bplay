@@ -33,6 +33,13 @@ class BackupManager(
     private val profiles: ProfileStore,
     private val api: CoreApi,
 ) {
+    private suspend fun sharesData(): List<Share> =
+        BendApi.shares() ?: api.shares()
+    private suspend fun historyData(limit: Int): List<HistoryItem> =
+        BendApi.history(limit) ?: api.history(limit)
+    private suspend fun playlistData(): List<PlaylistEntry> =
+        BendApi.playlist() ?: api.playlist()
+
     companion object {
         const val FORMAT = "bplay-backup"
         const val VERSION = 1
@@ -75,7 +82,7 @@ class BackupManager(
             when (c) {
                 BackupCategory.SHARES -> {
                     val arr = JSONArray()
-                    api.shares().forEach { s ->
+                    sharesData().forEach { s ->
                         arr.put(JSONObject().apply {
                             put("id", s.id); put("name", s.name); put("scheme", s.scheme)
                             put("host", s.host); put("hostName", s.hostName)
@@ -88,7 +95,7 @@ class BackupManager(
                 BackupCategory.NETWORK -> section.put("config", JSONObject(api.config()))
                 BackupCategory.HISTORY -> {
                     val arr = JSONArray()
-                    api.history(1000).forEach { h ->
+                    historyData(1000).forEach { h ->
                         arr.put(JSONObject().apply {
                             put("uri", h.uri); put("title", h.title); put("pos", h.pos)
                             put("dur", h.dur); put("at", h.at)
@@ -98,7 +105,7 @@ class BackupManager(
                 }
                 BackupCategory.PROGRESS -> {
                     val arr = JSONArray()
-                    api.history(1000).forEach { h ->
+                    historyData(1000).forEach { h ->
                         arr.put(JSONObject().apply {
                             put("uri", h.uri); put("pos", h.pos); put("dur", h.dur)
                         })
@@ -107,7 +114,7 @@ class BackupManager(
                 }
                 BackupCategory.PLAYLIST -> {
                     val arr = JSONArray()
-                    api.playlist().forEach { p ->
+                    playlistData().forEach { p ->
                         arr.put(JSONObject().apply {
                             put("uri", p.uri); put("title", p.title); put("duration", p.duration)
                         })
@@ -139,9 +146,9 @@ class BackupManager(
         val sections = JSONObject(raw).optJSONObject("sections") ?: JSONObject()
         val lines = mutableListOf<BackupLine>()
         val warnings = mutableListOf<String>()
-        val currentShares = api.shares()
-        val currentHistory = api.history(1000)
-        val currentPlaylist = api.playlist()
+        val currentShares = sharesData()
+        val currentHistory = historyData(1000)
+        val currentPlaylist = playlistData()
         val currentPrefs = prefs.snapshot()
 
         BackupCategory.all.forEach { c ->
@@ -252,7 +259,7 @@ class BackupManager(
             when (c) {
                 BackupCategory.SHARES -> {
                     val incoming = section.optJSONArray("items")?.objects().orEmpty()
-                    if (mode == BackupMode.OVERWRITE) api.shares().forEach { api.deleteShare(it.id) }
+                    if (mode == BackupMode.OVERWRITE) sharesData().forEach { api.deleteShare(it.id) }
                     incoming.forEach { o ->
                         val (addr, port) = ShareDraft.splitHostPort(o.optString("host"))
                         val draft = ShareDraft(
@@ -278,7 +285,7 @@ class BackupManager(
                 }
                 BackupCategory.PROGRESS -> {
                     val incoming = section.optJSONArray("items")?.objects().orEmpty()
-                    val existing = api.history(1000).associateBy { it.uri }
+                    val existing = historyData(1000).associateBy { it.uri }
                     incoming.forEach { o ->
                         val uri = o.optString("uri")
                         existing[uri]?.let {
@@ -289,7 +296,7 @@ class BackupManager(
                 BackupCategory.PLAYLIST -> {
                     val incoming = section.optJSONArray("items")?.objects().orEmpty()
                     if (mode == BackupMode.OVERWRITE) api.playlistClear()
-                    val existing = if (mode == BackupMode.MERGE) api.playlist().map { it.uri }.toSet() else emptySet()
+                    val existing = if (mode == BackupMode.MERGE) playlistData().map { it.uri }.toSet() else emptySet()
                     incoming.forEach { o ->
                         val uri = o.optString("uri")
                         if (uri.isNotBlank() && uri !in existing) {
