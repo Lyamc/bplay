@@ -5,6 +5,7 @@
 # on the bplay engine thread, not the Android UI thread, and never uses HTTP.
 import Base
 import ./engine_cmd.bend as C
+import ./engine_browse.bend as B
 
 def Engine.next() -> IO(String):
   import "./effs/engine_next.c"
@@ -20,13 +21,20 @@ def data_arg(args: List<&1, String>, +data: String) -> String:
       next : String = Bool.pick(String, String.starts_with(h, "--data="), String.drop(h, 7n), data)
       data_arg(t, next)
 
+def route(data: String, +cmd: String, is_browse: Bool) -> IO(String):
+  match is_browse:
+    case True{}:
+      B.handle(data, cmd)
+    case False{}:
+      C.handle(data, cmd)
+
 def loop(fuel: Nat, +data: String, +cmd: String) -> IO(Unit):
   match fuel:
     case 0n:
       IO.pure(Unit, Unit{})
     case 1n+f:
       do IO<Unit>:
-        resp : String <- C.handle(data, cmd)
+        resp : String <- route(data, cmd, String.starts_with(cmd, "browse\\t"))
         z : Unit <- Engine.emit(resp)
         next : String <- Engine.next()
         loop(f, data, next)
