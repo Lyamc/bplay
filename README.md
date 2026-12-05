@@ -104,8 +104,10 @@ HTTP API (DLNA casting and diagnostics). In-app calls do not use it.
 
 ## Known limitations / remaining migration
 
-- Storage is still `SharedPreferences` + TSV; the `bdb` migration (`core/db.bend`)
-  is Phase 2.
+- Storage: the Bend core now uses `bplay.wal` (`core/db.bend`) for shares,
+  history, playlist and stream settings, with a one-time TSV import. Android
+  `AppPrefs`/`ProfileStore` still use SharedPreferences until the in-process
+  engine ABI replaces the HTTP core.
 - `PreviewPlayer` and `ExportWorker` still use the MPVLib AAR; the main player
   now uses the direct `MpvNative`/`mpv_host.c` host.
 - HTTPS WebDAV uses Android's platform TLS through `TlsBridge`; a desktop host
