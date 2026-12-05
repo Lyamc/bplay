@@ -62,17 +62,11 @@ class CoreApi(private val core: CoreProcess) {
         )
     }
 
-    /** bpsmb:// URL consumed by the native mpv stream callback. */
-    fun nativeSmbUrl(info: SmbInfo): String {
-        val raw = listOf(info.host, info.share, info.path, info.user, info.pass, info.domain)
-            .joinToString("\t")
-        val b64 = android.util.Base64.encodeToString(
-            raw.toByteArray(Charsets.UTF_8),
-            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or
-                android.util.Base64.NO_PADDING,
-        )
-        return "bpsmb://$b64"
-    }
+    /**
+     * Opaque bpsmb URL. Credentials are registered with
+     * NativeSmbStream.addToken(); the URL itself carries no secret.
+     */
+    fun nativeSmbUrl(token: String): String = "bpsmb://$token"
 
     /**
      * Stream URL reachable by another device on the LAN (e.g. a DLNA/UPnP

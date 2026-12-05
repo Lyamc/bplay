@@ -29,6 +29,10 @@ hs_err_pid*
 *.dat
 credentials.toml
 media_token
+parallel_ctx.tsv
+smb_read_cap.txt
+stream_trace.log
+*.exe
 
 # IDE and editor files
 .idea/

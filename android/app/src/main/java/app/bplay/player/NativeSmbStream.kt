@@ -1,23 +1,56 @@
 package app.bplay.player
 
 /**
- * Registers a native, seekable SMB protocol in libmpv.
+ * Opaque stream-token registration for the native stream effects.
  *
- * The bundled libmpv has no SMB access module, so network files used to be
- * played through the local HTTP Range proxy. That made every seek a new HTTP
- * request. The native bridge built from `android/native/bpstream.c` registers
- * `bpsmb://` via mpv_stream_cb_add_ro() and serves it from one long-lived
- * libsmb2 connection and file handle:
+ * `core/effs/stream_smb.c` (and `stream_ftp.c` / `stream_dav.c`) register
+ * `bpsmb://`, `bpftp://` and `bpdav://` on the mpv handle through
+ * `mpv_host.c`; this object only stores credentials under a token so the URL
+ * handed to mpv never contains a password.
  *
- *  - seek is a local offset change (no network round trip)
- *  - reads are 256 KiB with an asynchronous read-ahead worker
- *  - mpv's demuxer owns the file pointer and parses MKV cues locally
+ *  - `bpsmb://<token>`: async pipelined libsmb2, local seeks, pooled sessions
+ *  - `bpftp://<token>` / `bpdav://<token>`: 64-bit seekable FTP/WebDAV
  */
 object NativeSmbStream {
     init {
         System.loadLibrary("bpstream")
     }
 
-    /** @param handle the mpv_handle* owned by MPVLib (read by reflection). */
-    external fun register(handle: Long): Int
+    /**
+     * Register credentials under an opaque token. The playback URL becomes
+     * `bpsmb://<token>`, so passwords never appear in UI state or mpv logs.
+     * Returns 0 on success.
+     */
+    external fun addToken(
+        token: String,
+        host: String,
+        port: Int,
+        share: String,
+        path: String,
+        user: String,
+        pass: String,
+        domain: String,
+    ): Int
+
+    external fun revokeToken(token: String)
+
+    external fun addFtpToken(
+        token: String,
+        host: String,
+        port: Int,
+        path: String,
+        user: String,
+        pass: String,
+        tls: Boolean,
+    ): Int
+
+    external fun addDavToken(
+        token: String,
+        host: String,
+        port: Int,
+        path: String,
+        user: String,
+        pass: String,
+        tls: Boolean,
+    ): Int
 }

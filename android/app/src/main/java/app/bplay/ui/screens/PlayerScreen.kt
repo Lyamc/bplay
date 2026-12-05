@@ -266,10 +266,12 @@ fun PlayerScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val file = LocalMedia.copyToCache(context, uri)
-                if (file != null) {
-                    controller.addSubtitle(file.absolutePath, select = true)
-                    vm.message("Subtitle added: ${file.name}")
+                val pfd = LocalMedia.openFd(context, uri)
+                if (pfd != null) {
+                    val name = LocalMedia.displayName(context, uri) ?: "subtitle"
+                    val fd = pfd.detachFd()
+                    controller.addSubtitle("bpfd://$fd", select = true)
+                    vm.message("Subtitle added: $name")
                 } else {
                     vm.message("Could not read subtitle")
                 }

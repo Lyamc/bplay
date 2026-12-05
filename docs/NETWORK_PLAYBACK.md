@@ -1,5 +1,15 @@
 # Network playback performance
 
+> **Current implementation (Phase 1).** SMB playback now runs through
+> `core/effs/stream_smb.c`: 2–4 concurrent `smb2_pread_async()` reads into a
+> completed-chunk ring, a session/tree pool, a `cancel_fn` self-pipe, and a
+> transparent 64 KiB fallback. The stop-and-wait numbers below are the
+> **pre-change baseline** kept for comparison; re-run
+> `tools/bench_stream.bend` and record the results in `docs/BENCHMARKS.md`.
+> Local SAF files use `bpfd://` (no cache copy); FTP/WebDAV use the native
+> `bpftp://` / `bpdav://` effects. The legacy HTTP proxy remains only for
+> browse/previews/diagnostics until Phases 3–4 land.
+
 Evaluation of first load, seek, and near-EOF playback on the current
 architecture (`docs/ARCHITECTURE.md`). Measurements were attempted with
 `adb` against a device on the local network, but wireless debugging may
@@ -17,7 +27,7 @@ then the script in [On-device protocol](#on-device-protocol).
 
 `smb://` media is no longer proxied through HTTP Range. `AppViewModel`
 resolves the opaque URI once via `GET /api/smbinfo` and hands mpv a
-`bpsmb://` URL. `android/native/bpstream.c` registers that protocol with
+`bpsmb://` URL. `core/effs/stream_smb.c` registers that protocol with
 `mpv_stream_cb_add_ro()` and services it from **one long-lived libsmb2
 context and file handle**:
 
@@ -41,7 +51,7 @@ Setting `--stream-buffer-size=262144` makes mpv call `fill_buffer()` with a
 256 KiB buffer, and `stream_read_unbuffered()` writes straight into it. The
 bridge passes that exact pointer to `smb2_read()`, so libsmb2 reads SMB data
 directly into mpv's buffer — there is no private read-ahead window and no
-`memcpy` in `bpstream.c`. The I/O runs on the bridge's worker thread, so the
+`memcpy` in the bridge. The I/O runs on the bridge's worker thread, so the
 demuxer thread only waits on a condition variable. (mpv still copies from
 its own ring buffer into the lavf demuxer; that is internal to mpv.)
 
@@ -62,7 +72,7 @@ App-level logcat (`bpsmb` bridge + mpv), 43 MB MP4 over SMB:
 
 ```
 mpv  [stream_callback] Opening bpsmb://...
-bpsmb open 192.168.0.101://usaid/rAJHca6U26jDbaQP.mp4 size=45508323 chunk=262144
+bpsmb open 192.0.2.10://share/sample.mp4 size=45508323 chunk=262144
 mpv  Opening done: bpsmb://...   (222 ms after open)
 mpv  event: file-loaded          (291 ms after open)
 ```
@@ -85,7 +95,7 @@ bpsmb read[1] nbytes=262144 cap=262144 mpv_buf=0xb4000070d214f000 -> smb2_read D
 bpsmb smb2_read DIRECT buf=0xb4000070d214f000 len=262144 n=262144 (no intermediate buffer)
 ```
 The pointer passed to mpv and the pointer written by libsmb2 are identical;
-there is no `memcpy()` call in `bpstream.c` (the word appears only in comments).
+there is no `memcpy()` call in `stream_smb.c` (the word appears only in comments).
 
 Local cue indexing (MKV, 985 MB, same native stream):
 ```

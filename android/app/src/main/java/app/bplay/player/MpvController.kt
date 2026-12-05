@@ -12,9 +12,8 @@ import android.view.Surface
 import app.bplay.data.AppPrefs
 import app.bplay.data.DisplayNames
 import app.bplay.data.Settings
-import dev.jdtech.mpv.MPVLib
-import dev.jdtech.mpv.MPVLib.MpvEvent
-import dev.jdtech.mpv.MPVLib.MpvFormat
+import app.bplay.player.MpvNative.MpvEvent
+import app.bplay.player.MpvNative.MpvFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,11 +95,11 @@ data class PlayerUiState(
  * All UI state is exposed through a single StateFlow.
  */
 class MpvController(context: Context, private val prefs: AppPrefs) :
-    MPVLib.EventObserver, MPVLib.LogObserver {
+    MpvNative.EventObserver, MpvNative.LogObserver {
 
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val mpv: MPVLib?
+    private val mpv: MpvNative?
 
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -198,7 +197,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
 
     init {
         val lib = try {
-            MPVLib.create(appContext)
+            MpvNative.create(appContext)
         } catch (t: Throwable) {
             null
         }
@@ -217,7 +216,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         }
     }
 
-    private fun configure(lib: MPVLib) {
+    private fun configure(lib: MpvNative) {
         val s = prefs.settings.value
         lib.setOptionString("profile", "fast")
         lib.setOptionString("vo", "gpu")
@@ -283,21 +282,8 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         lib.setOptionString("speed", s.defaultSpeed.toString())
         lib.setOptionString("pitch", (Math.pow(2.0, s.defaultPitchSemitones / 12.0)).toString())
 
-        // Register the native SMB protocol on this mpv instance before it is
-        // initialized. MPVLib keeps the mpv_handle* private, so reflection is
-        // the only hook needed - no fork of the libmpv wrapper is required.
-        // bpsmb:// streams then use one libsmb2 handle with local seeks.
-        runCatching {
-            val field = MPVLib::class.java.getDeclaredField("nativeInstance")
-            field.isAccessible = true
-            val rc = NativeSmbStream.register(field.getLong(lib))
-            if (rc != 0) {
-                android.util.Log.w("bplay", "native SMB stream registration failed: $rc")
-            }
-        }.onFailure {
-            android.util.Log.w("bplay", "native SMB stream unavailable", it)
-        }
-
+        // nativeInit() registers bpsmb/bpftp/bpdav/bpfd directly on this
+        // mpv_handle* through mpv_host.c. No reflection, no MPVLib object.
         lib.init()
         // profile=fast is applied during init, so override it afterwards.
         applyVideoSettings(lib, s)
@@ -309,7 +295,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
     }
 
     /** Upscale/downscale filters. Applied after `profile=fast` so they win. */
-    private fun applyVideoSettings(lib: MPVLib, s: Settings) {
+    private fun applyVideoSettings(lib: MpvNative, s: Settings) {
         runCatching {
             lib.setOptionString("scale", s.upscaler)
             lib.setOptionString("cscale", s.chromaUpscaler)
@@ -352,7 +338,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
      * cache-secs, and custom follows the read-ahead slider and cache size.
      * cache-pause-wait stays at the value set during init.
      */
-    private fun applyNetworkCache(lib: MPVLib, s: Settings) {
+    private fun applyNetworkCache(lib: MpvNative, s: Settings) {
         val readahead = s.networkReadaheadSecs.coerceIn(0f, 120f)
         val cacheMb = s.cacheMb.coerceIn(16, 2048)
         val (cacheOn, cacheSecs, bytesMb) = when (s.networkCacheMode) {
@@ -369,13 +355,13 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         putCache(lib, "demuxer-max-back-bytes", size)
     }
 
-    private fun putCache(lib: MPVLib, name: String, value: String) {
+    private fun putCache(lib: MpvNative, name: String, value: String) {
         runCatching { lib.setOptionString(name, value) }
         runCatching { lib.setPropertyString(name, value) }
     }
 
     /** Build and apply the audio filter chain from the settings. */
-    private fun applyAudioSettings(lib: MPVLib, s: Settings) {
+    private fun applyAudioSettings(lib: MpvNative, s: Settings) {
         runCatching { lib.setPropertyDouble("volume-max", s.volumeMax.toDouble()) }
         runCatching { lib.setPropertyBoolean("mute", s.startMuted) }
         runCatching { lib.setPropertyBoolean("audio-pitch-correction", s.audioLipsync) }
@@ -419,7 +405,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         filters.forEach { f -> runCatching { lib.command(arrayOf("change-list", "af", "append", f)) } }
     }
 
-    private fun applySubtitleSettings(lib: MPVLib, s: Settings) {
+    private fun applySubtitleSettings(lib: MpvNative, s: Settings) {
         fun withAlpha(color: String, opacity: Float): String {
             val hex = color.removePrefix("#")
             val a = (opacity.coerceIn(0f, 1f) * 255).toInt().toString(16).padStart(2, '0')
@@ -453,7 +439,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
     /** Shader text last given to mpv, so a size update can skip a reload. */
     private var stereoKey: String? = null
 
-    private fun applyShaders(lib: MPVLib, s: Settings) {
+    private fun applyShaders(lib: MpvNative, s: Settings) {
         val stereo = Stereo3d.installHook(appContext, s, _state.value)
         val paths = buildList {
             if (stereo != null) add(stereo)
@@ -471,7 +457,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         stereoKey = Stereo3d.hookKey(s, _state.value)
     }
 
-    private fun syncStereoShaders(lib: MPVLib, s: Settings) {
+    private fun syncStereoShaders(lib: MpvNative, s: Settings) {
         val key = Stereo3d.hookKey(s, _state.value)
         if (key == stereoKey) return
         applyShaders(lib, s)
@@ -504,7 +490,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
      * video chain is rebuilt, so a mode change during playback seeks to the
      * current keyframe.
      */
-    private fun applyHwdec(lib: MPVLib, mode: String) {
+    private fun applyHwdec(lib: MpvNative, mode: String) {
         val name = hwdecName(mode)
         val changed = appliedHwdec != null && appliedHwdec != name
         appliedHwdec = name
@@ -517,7 +503,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
 
     private data class Observed(val name: String, val format: Int)
 
-    private fun observe(lib: MPVLib) {
+    private fun observe(lib: MpvNative) {
         val props = listOf(
             Observed("time-pos", MpvFormat.MPV_FORMAT_DOUBLE),
             Observed("duration", MpvFormat.MPV_FORMAT_DOUBLE),
@@ -605,7 +591,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         if (resized) scheduleFrozenRedraw(lib)
     }
 
-    private fun scheduleFrozenRedraw(lib: MPVLib) {
+    private fun scheduleFrozenRedraw(lib: MpvNative) {
         pendingRedraw?.let { surfaceHandler.removeCallbacks(it) }
         val task = Runnable {
             pendingRedraw = null
@@ -617,7 +603,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         surfaceHandler.postDelayed(task, 180L)
     }
 
-    private fun frameIsFrozen(lib: MPVLib): Boolean {
+    private fun frameIsFrozen(lib: MpvNative): Boolean {
         if (_state.value.videoWidth <= 0) return false
         if (runCatching { lib.getPropertyBoolean("idle-active") }.getOrNull() == true) return false
         val pause = runCatching { lib.getPropertyBoolean("pause") }.getOrNull() == true
@@ -627,7 +613,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
     }
 
     /** Re-decode the current timestamp into the resized surface. */
-    private fun presentFrozenFrame(lib: MPVLib) {
+    private fun presentFrozenFrame(lib: MpvNative) {
         // The resized buffer does not keep the old picture, and a property
         // nudge does not upload a new one while decoding is stopped. Re-present
         // this timestamp. A zero seek at EOF has no picture to upload, so step
