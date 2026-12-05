@@ -165,7 +165,7 @@ if ($needCore) {
 # ------------------------------------------------------------ C effects (.o)
 $effectNames = @('stream_smb', 'stream_fd', 'stream_ftp', 'stream_dav',
                  'stream_tokens', 'net_sys', 'io_buf', 'mpv_host', 'host_abi',
-                 'bplay_jni', 'mpv_jni', 'tls_jni')
+                 'bplay_jni', 'mpv_jni', 'tls_jni', 'bend_store')
 $objs = @()
 foreach ($name in $effectNames) {
     $src = Join-Path $root "core\effs\$name.c"

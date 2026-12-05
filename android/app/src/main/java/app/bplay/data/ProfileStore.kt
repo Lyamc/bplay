@@ -14,7 +14,8 @@ data class QualityPreset(
 
 /** Persists user-created profiles. */
 class ProfileStore(context: Context) {
-    private val sp = context.getSharedPreferences("bplay_profiles", Context.MODE_PRIVATE)
+    private val legacy = context.getSharedPreferences("bplay_profiles", Context.MODE_PRIVATE)
+    private val sp = BendPrefs(context, "profiles").also { it.migrateFrom(legacy) }
 
     fun all(): List<QualityPreset> {
         val builtIn = QualityProfile.entries.map { p ->

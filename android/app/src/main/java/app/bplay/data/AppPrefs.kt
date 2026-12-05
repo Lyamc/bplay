@@ -213,7 +213,8 @@ data class Settings(
 )
 
 class AppPrefs(context: Context) {
-    private val sp = context.getSharedPreferences("bplay_prefs", Context.MODE_PRIVATE)
+    private val legacy = context.getSharedPreferences("bplay_prefs", Context.MODE_PRIVATE)
+    private val sp = BendPrefs(context, "settings").also { it.migrateFrom(legacy) }
 
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<Settings> = _settings
