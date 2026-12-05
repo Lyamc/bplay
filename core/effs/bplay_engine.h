@@ -52,6 +52,10 @@ int bplay_abi_version(void);
 int bplay_running(void);
 void bplay_shutdown(void);
 
+/* In-process Bend storage/engine command bridge (core/engine_loop.bend).
+ * Returns a malloc'd JSON response; the caller frees it. NULL on timeout. */
+char *bplay_call(const char *cmd, int timeout_ms);
+
 #ifdef __cplusplus
 }
 #endif

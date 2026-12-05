@@ -99,7 +99,7 @@ function Invoke-DesktopTests {
     # tests (foreign effects, live NAS) need an explicit flag.
     $names = @('t_chan', 't_domain', 't_uri', 't_display', 't_lrc',
                't_telemetry', 't_range', 't_db', 't_backup', 't_queue',
-               't_subs', 't_cruise', 't_browse', 't_engine', 't_store_db', 't_migrate', 't_wal_format')
+               't_subs', 't_cruise', 't_browse', 't_engine', 't_store_db', 't_migrate', 't_wal_format', 't_engine_cmd')
     if ($NetworkTests) {
         $names += @('t_smb', 't_smb1', 't_ftp', 't_dav', 't_store')
     }
@@ -162,10 +162,27 @@ if ($needCore) {
     Write-Host 'Core unchanged - reusing libbpcore.so.'
 }
 
+# ------------------------------------------------------- Bend engine command loop
+$engineC = Join-Path $tmp 'bplay_engine_main.c'
+$engineObj = Join-Path $tmp 'engine_main.o'
+$engineSig = Join-Path $tmp 'engine_signature.txt'
+$engineHash = Get-HashText ($coreHash + '|engine_loop')
+$prevEngine = if (Test-Path $engineSig) { (Get-Content $engineSig -Raw).Trim() } else { '' }
+if ($ForceCore -or $prevEngine -ne $engineHash -or -not (Test-Path $engineObj)) {
+    Write-Host 'Regenerating Bend engine loop...'
+    & bend (Join-Path $root 'core\engine_loop.bend') -o $engineC
+    if ($LASTEXITCODE -ne 0) { throw 'Bend engine loop generation failed' }
+    & $tc.Clang @common '-w' '-Dmain=bend_engine_main' $opt '-g0' '-c' $engineC '-o' $engineObj
+    if ($LASTEXITCODE -ne 0) { throw 'clang failed for Bend engine loop' }
+    Set-Content -Path $engineSig -Value $engineHash -NoNewline
+} else {
+    Write-Host 'Engine loop unchanged - reusing engine_main.o.'
+}
+
 # ------------------------------------------------------------ C effects (.o)
 $effectNames = @('stream_smb', 'stream_fd', 'stream_ftp', 'stream_dav',
                  'stream_tokens', 'net_sys', 'io_buf', 'mpv_host', 'host_abi',
-                 'bplay_jni', 'mpv_jni', 'tls_jni', 'bend_store', 'engine_jni')
+                 'bplay_jni', 'mpv_jni', 'tls_jni', 'bend_store', 'engine_jni', 'engine_ipc')
 $objs = @()
 foreach ($name in $effectNames) {
     $src = Join-Path $root "core\effs\$name.c"
@@ -202,7 +219,7 @@ $libMpvDir = if (Test-Path (Join-Path $tmpAar 'jni\arm64-v8a')) { Join-Path $tmp
 $libMpv = if ($libMpvDir) { Join-Path $libMpvDir 'libmpv.so' } else { $null }
 
 $engineSo = Join-Path $outDir 'libbplay_engine.so'
-$linkInputs = @($objs) + @((Join-Path $tc.SmbRoot 'lib\libsmb2.a'))
+$linkInputs = @($objs) + @($engineObj) + @((Join-Path $tc.SmbRoot 'lib\libsmb2.a'))
 $linkArgs = @($common) + @('-shared', '-o', $engineSo) + $linkInputs
 if ($libMpv) { $linkArgs += @("-L$libMpvDir", '-lmpv') }
 $linkArgs += @('-llog', '-lm', '-ldl', '-pthread')

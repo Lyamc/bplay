@@ -28,6 +28,10 @@ object BPlayEngine {
 
     fun dispatch(cmdJson: String): Int = nativeDispatch(cmdJson)
 
+    /** Synchronous storage command (`history.list`, `shares.list`, ...). */
+    fun call(cmd: String, timeoutMs: Int = 5000): String? =
+        nativeCall(cmd, timeoutMs)
+
     fun attachSurface(surface: Surface?): Int =
         if (surface == null) nativeDetachSurface() else nativeAttachSurface(surface)
 
@@ -64,6 +68,7 @@ object BPlayEngine {
 
     private external fun nativeInit(dataDir: String, cacheDir: String): Int
     private external fun nativeDispatch(cmdJson: String): Int
+    private external fun nativeCall(cmd: String, timeoutMs: Int): String?
     private external fun nativeAttachSurface(surface: Surface): Int
     private external fun nativeDetachSurface(): Int
     private external fun nativeOpenFd(fd: Int, displayName: String, kind: String): Int

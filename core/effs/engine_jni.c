@@ -115,6 +115,18 @@ Java_app_bplay_engine_BPlayEngine_nativeDispatch(JNIEnv *env, jclass cls, jstrin
     return rc;
 }
 
+JNIEXPORT jstring JNICALL
+Java_app_bplay_engine_BPlayEngine_nativeCall(JNIEnv *env, jclass cls, jstring cmd, jint timeout_ms) {
+    (void)cls;
+    char *c = jstr_dup(env, cmd);
+    char *r = c ? bplay_call(c, (int)timeout_ms) : NULL;
+    free(c);
+    if (!r) return NULL;
+    jstring out = (*env)->NewStringUTF(env, r);
+    free(r);
+    return out;
+}
+
 JNIEXPORT jint JNICALL
 Java_app_bplay_engine_BPlayEngine_nativeAttachSurface(JNIEnv *env, jclass cls, jobject surface) {
     (void)cls;

@@ -26,6 +26,15 @@
 
 #include <mpv/client.h>
 
+/* core/effs/engine_ipc.c */
+extern int bplay_bend_start(const char *data_dir);
+extern void bplay_bend_stop(void);
+extern char *bplay_bend_call(const char *cmd, int timeout_ms);
+
+char *bplay_call(const char *cmd, int timeout_ms) {
+    return bplay_bend_call(cmd, timeout_ms);
+}
+
 #ifdef __ANDROID__
 #include <android/log.h>
 #define ELOG(...) __android_log_print(ANDROID_LOG_INFO, "bplay", __VA_ARGS__)
@@ -355,6 +364,7 @@ int bplay_init(const char *data_dir, const char *cache_dir, const BplayCallbacks
 
     g_engine.running = 1;
     g_engine.stop = 0;
+    bplay_bend_start(g_engine.data_dir);
     if (pthread_create(&g_engine.thread, NULL, engine_thread, &g_engine) != 0) {
         g_engine.running = 0;
         bpm_destroy(g_engine.mpv);
@@ -467,6 +477,7 @@ void bplay_shutdown(void) {
     e->head = e->tail = NULL;
     if (e->mpv) bpm_destroy(e->mpv);
     e->mpv = NULL;
+    bplay_bend_stop();
     bpsmb_token_clear();
     bptok_clear();
     bpsmb_set_telemetry(NULL, NULL);
