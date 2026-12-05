@@ -11,6 +11,9 @@ import ./core/queue.bend as Q
 import ./core/subs.bend as Subs
 import ./core/cruise.bend as Cruise
 import ./core/engine.bend as Engine
+import ./core/metadata.bend as Meta
+import ./core/thumbs.bend as Thumbs
+import ./core/viz.bend as Viz
 
 # LIST: appending a list multiplies no rows, and list length is additive.
 # This is the workhorse behind ordered queue/playlist/backup serialisation.
@@ -72,6 +75,21 @@ law cruise_monotone:
 # ENGINE: toggle after pause resumes playback.
 law engine_toggle:
   {Engine.paused(Engine.apply(Engine.apply(Engine.initial(), Engine.CPause{}), Engine.CToggle{})) == False{} : Bool}
+
+# NETWORK: private/loopback metadata URLs are rejected, public HTTPS is allowed.
+law metadata_ssrf:
+  {Meta.allowed_uri("http://192.168.1.5/a") == False{} : Bool}
+
+law metadata_public:
+  {Meta.allowed_uri("https://example.com/a") == True{} : Bool}
+
+# THUMBS: a 16:9 source fits a 480 box at 480x270.
+law thumb_fit:
+  {Thumbs.dim_w(Thumbs.fit(1920n, 1080n, 480n, 480n)) == 480n : Nat}
+
+# VIZ: half level fills half the bar (integer scaling).
+law viz_bar:
+  {Viz.bar(128n, 255n, 100n, "FF00FF") == Viz.R{50n, "FF00FF"} : Viz.Bar}
 
 # STORAGE MODEL: writing a setting then reading it returns the value.
 law setting_put_lookup:

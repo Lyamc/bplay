@@ -66,6 +66,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -106,6 +107,8 @@ fun SettingsScreen(vm: AppViewModel) {
     val core by vm.coreState.collectAsStateWithLifecycle()
     var showLog by remember { mutableStateOf(false) }
     var logText by remember { mutableStateOf("") }
+    var showDiag by remember { mutableStateOf(false) }
+    var diagText by remember { mutableStateOf("") }
     var shaderUrl by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(0) }
     val previewExpanded = settings.previewExpanded && settings.previewEnabled
@@ -249,6 +252,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     5 -> NetworkTab(
                         vm, settings, core, previewExpanded, setPreviewExpanded,
                         { logText = "== mpv ==\n${vm.playerLogText()}\n\n== core ==\n${vm.coreLogText()}"; showLog = true },
+                        { showDiag = true },
                         showInline = !previewPinned,
                     )
                     6 -> ExportTab(vm)
@@ -278,6 +282,32 @@ fun SettingsScreen(vm: AppViewModel) {
                 TextButton(onClick = {
                     logText = "== mpv ==\n${vm.playerLogText()}\n\n== core ==\n${vm.coreLogText()}"
                 }) { Text("Refresh") }
+            },
+        )
+    }
+
+    LaunchedEffect(showDiag) {
+        while (showDiag) {
+            diagText = vm.diagnosticsText()
+            delay(500)
+        }
+    }
+    if (showDiag) {
+        AlertDialog(
+            onDismissRequest = { showDiag = false },
+            title = { Text("Diagnostics (live)") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        diagText,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDiag = false }) { Text("Close") } },
+            dismissButton = {
+                TextButton(onClick = { diagText = vm.diagnosticsText() }) { Text("Refresh") }
             },
         )
     }
@@ -1499,7 +1529,8 @@ private fun SubtitleTab(vm: AppViewModel, s: Settings, subText: String,
 @Composable
 private fun NetworkTab(vm: AppViewModel, s: Settings, core: CoreUiState,
                        expanded: Boolean, onExpand: (Boolean) -> Unit,
-                       onViewLog: () -> Unit, showInline: Boolean = true) {
+                       onViewLog: () -> Unit, onDiagnostics: () -> Unit = {},
+                       showInline: Boolean = true) {
     if (showInline) {
     ExpandablePreview(
         title = "Connection sample",
@@ -1537,6 +1568,8 @@ private fun NetworkTab(vm: AppViewModel, s: Settings, core: CoreUiState,
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onViewLog) { Text("View core log") }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = onDiagnostics) { Text("Diagnostics") }
         }
     }
 

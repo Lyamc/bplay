@@ -2691,6 +2691,30 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     fun playerLogText(): String = runCatching { controller.logText }.getOrDefault("")
 
+    /** Phase 6.2 live diagnostics snapshot for the Settings HUD. */
+    fun diagnosticsText(): String {
+        val s = controller.state.value
+        val engine = app.bplay.engine.BPlayEngine.lastSnapshot
+        return buildString {
+            append("== engine ==\n")
+            append(engine ?: "(engine not running; HTTP fallback)")
+            append("\n\n== stream ==\n")
+            append("cache-speed=").append("%.0f B/s".format(s.cacheSpeed)).append('\n')
+            append("cache-duration=").append("%.1f s".format(s.cacheDuration)).append('\n')
+            append("buffering=").append("%.0f%%".format(s.bufferingState)).append('\n')
+            append("video-bitrate=").append("%.0f kb/s".format(s.videoBitrate / 1000.0)).append('\n')
+            append("audio-bitrate=").append("%.0f kb/s".format(s.audioBitrate / 1000.0)).append('\n')
+            append("hwdec=").append(s.hwdec.ifBlank { "-" }).append('\n')
+            append("pos=").append("%.1f/%.1f".format(s.position, s.duration)).append('\n')
+            append("playing=").append(s.playing).append(" paused=").append(s.paused)
+                .append(" buffering=").append(s.buffering).append('\n')
+            append("\n== core ==\n")
+            append("phase=").append(_coreState.value.phase.name).append('\n')
+            append(_coreState.value.info?.let { "info=${it.name} ${it.version} proto=${it.proto}\n" } ?: "")
+            append("engine-start=").append(app.bplay.data.BendApi.isAvailable())
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         PlayerHolder.onNext = null

@@ -67,6 +67,18 @@ def Laws.cruise_monotone():
 def Laws.engine_toggle():
   {==}
 
+def Laws.metadata_ssrf():
+  {==}
+
+def Laws.metadata_public():
+  {==}
+
+def Laws.thumb_fit():
+  {==}
+
+def Laws.viz_bar():
+  {==}
+
 def Laws.setting_put_lookup():
   {==}
 
