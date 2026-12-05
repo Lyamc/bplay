@@ -11,7 +11,7 @@ Android shell                         native effects (core/effs/)
 Compose screens                       stream_smb.c   async SMB2 pipeline + pool
 AppViewModel / MpvController          stream_fd.c    bpfd://pread64 (SAF, no copy)
 NativeSmbStream (JNI tokens)          stream_ftp.c   bpftp:// 64-bit REST
-libmpv via MpvNative (JNI)            stream_dav.c   bpdav:// HTTP Range / TLS
+libmpv via MpvNative (JNI); BPlayEngine=            stream_dav.c   bpdav:// HTTP Range / TLS
                                       mpv_host.c     direct libmpv C API
                                       mpv_jni.c      MpvNative JNI
                                       host_abi.c     in-process engine ABI
