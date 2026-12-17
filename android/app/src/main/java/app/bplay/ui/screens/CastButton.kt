@@ -61,6 +61,7 @@ private fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val devices by vm.castController.devices.collectAsStateWithLifecycle()
     val selected by vm.castController.selected.collectAsStateWithLifecycle()
     val casting by vm.castController.casting.collectAsStateWithLifecycle()
+    val paused by vm.castController.paused.collectAsStateWithLifecycle()
     val busy by vm.castController.busy.collectAsStateWithLifecycle()
     val status by vm.castController.status.collectAsStateWithLifecycle()
 
@@ -97,8 +98,11 @@ private fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         dismissButton = {
             Row {
                 if (casting) {
-                    TextButton(onClick = { vm.castPause() }) { Text("Pause") }
-                    TextButton(onClick = { vm.castResume() }) { Text("Play") }
+                    if (paused) {
+                        TextButton(onClick = { vm.castResume() }) { Text("Play") }
+                    } else {
+                        TextButton(onClick = { vm.castPause() }) { Text("Pause") }
+                    }
                     TextButton(onClick = { vm.castStop() }) { Text("Stop") }
                 }
                 TextButton(onClick = onDismiss) { Text("Close") }

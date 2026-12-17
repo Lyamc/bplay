@@ -40,6 +40,9 @@ class CastController {
     private val _casting = MutableStateFlow(false)
     val casting: StateFlow<Boolean> = _casting
 
+    private val _paused = MutableStateFlow(false)
+    val paused: StateFlow<Boolean> = _paused
+
     private val _status = MutableStateFlow<String?>(null)
     val status: StateFlow<String?> = _status
 
@@ -201,20 +204,25 @@ class CastController {
             "<InstanceID>0</InstanceID><Speed>1</Speed>",
         )
         _casting.value = playOk
+        _paused.value = false
         _status.value = if (playOk) "Casting to ${d.name}" else "Renderer refused Play"
     }
 
-    suspend fun pause() = transport("Pause", "<InstanceID>0</InstanceID>")
+    suspend fun pause() {
+        if (transport("Pause", "<InstanceID>0</InstanceID>")) _paused.value = true
+    }
 
-    suspend fun resume() = transport(
-        "Play",
-        "<InstanceID>0</InstanceID><Speed>1</Speed>",
-    )
+    suspend fun resume() {
+        if (transport("Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")) {
+            _paused.value = false
+        }
+    }
 
     suspend fun stop() = withContext(Dispatchers.IO) {
         val d = _selected.value ?: return@withContext
         soap(d.avTransportUrl, "AVTransport:1", "Stop", "<InstanceID>0</InstanceID>")
         _casting.value = false
+        _paused.value = false
         _status.value = "Cast stopped"
     }
 
@@ -231,8 +239,8 @@ class CastController {
         )
     }
 
-    private suspend fun transport(action: String, body: String) = withContext(Dispatchers.IO) {
-        val d = _selected.value ?: return@withContext
+    private suspend fun transport(action: String, body: String): Boolean = withContext(Dispatchers.IO) {
+        val d = _selected.value ?: return@withContext false
         soap(d.avTransportUrl, "AVTransport:1", action, body)
     }
 

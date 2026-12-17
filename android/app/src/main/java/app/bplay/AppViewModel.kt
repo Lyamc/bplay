@@ -175,7 +175,11 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         val result = exportWorker!!.export(opts)
         _exportProgress.value = null
         result.onSuccess { message("Export saved") }
-            .onFailure { message("Export failed: ${it.message}") }
+            .onFailure {
+                val reason = it.message.orEmpty()
+                message(if (reason.equals("Export cancelled", ignoreCase = true)) "Export cancelled"
+                else "Export failed: $reason")
+            }
         return result
     }
 

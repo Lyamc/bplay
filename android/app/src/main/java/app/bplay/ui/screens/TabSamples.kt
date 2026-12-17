@@ -194,9 +194,9 @@ fun AudioSample() {
         Spacer(Modifier.height(6.dp))
         Text(
             when {
-                view == AudioView.Visual -> "Visual: ${visual.label.lowercase()} waveform of the output."
-                view == AudioView.Spectrogram -> "Spectrogram (${spec.label}): white → yellow → red → purple → black."
-                else -> "Peak meter with a red clipping indicator."
+                view == AudioView.Visual -> "Style preview: ${visual.label.lowercase()} visual (live audio is used during playback)."
+                view == AudioView.Spectrogram -> "Spectrogram style preview (${spec.label}); live audio is used during playback."
+                else -> "Peak meter style preview; live audio is used during playback."
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
