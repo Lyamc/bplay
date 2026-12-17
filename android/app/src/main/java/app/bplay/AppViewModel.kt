@@ -170,10 +170,16 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     suspend fun runExport(opts: ExportOptions): Result<Unit> {
         exportWorker?.release()
-        exportWorker = ExportWorker(context)
-        _exportProgress.value = "Exporting…"
-        val result = exportWorker!!.export(opts)
-        _exportProgress.value = null
+        val worker = ExportWorker(context)
+        exportWorker = worker
+        _exportProgress.value = "Preparing source"
+        val result = worker.export(opts) { status ->
+            if (exportWorker === worker) _exportProgress.value = status
+        }
+        if (exportWorker === worker) {
+            exportWorker = null
+            _exportProgress.value = null
+        }
         result.onSuccess { message("Export saved") }
             .onFailure {
                 val reason = it.message.orEmpty()
@@ -1242,12 +1248,12 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             if (uri == null) {
                 castServer.stop()
                 clearCastStreamToken()
-                message("Casting requires a local network address or direct HTTP(S) URL")
+                message("Could not prepare a cast URL (no LAN address or share could not be opened)")
                 return@launch
             }
             // Avoid two copies of the same video playing at once.
             if (controller.state.value.playing) controller.setPaused(true)
-            castController.play(uri, item.title)
+            castController.play(uri, item.title, audio = item.kind == "audio")
             if (!castController.casting.value) {
                 castServer.stop()
                 clearCastStreamToken()

@@ -20,6 +20,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bplay.AppViewModel
+import app.bplay.player.CropRegion
 import app.bplay.player.ExportOptions
 import kotlinx.coroutines.launch
 
@@ -43,6 +45,13 @@ fun ExportTab(vm: AppViewModel) {
     var sourceUrl by remember { mutableStateOf("") }
     var startText by remember { mutableStateOf("") }
     var endText by remember { mutableStateOf("") }
+    var reencode by remember { mutableStateOf(false) }
+    var cropX by remember { mutableStateOf("") }
+    var cropY by remember { mutableStateOf("") }
+    var cropW by remember { mutableStateOf("") }
+    var cropH by remember { mutableStateOf("") }
+    var videoBitrate by remember { mutableStateOf("") }
+    var audioBitrate by remember { mutableStateOf("128") }
 
     val sourcePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -54,11 +63,25 @@ fun ExportTab(vm: AppViewModel) {
         ActivityResultContracts.CreateDocument("video/mp4"),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val crop = if (reencode && listOf(cropX, cropY, cropW, cropH).any { it.isNotBlank() }) {
+            CropRegion(
+                x = cropX.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                y = cropY.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                width = cropW.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                height = cropH.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            )
+        } else {
+            null
+        }
         val opts = ExportOptions(
             sourceUrl = sourceUrl.trim(),
             outputUri = uri,
             start = startText.toDoubleOrNull(),
             end = endText.toDoubleOrNull(),
+            reencode = reencode,
+            crop = crop,
+            videoBitrateKbps = videoBitrate.trim().toIntOrNull()?.takeIf { it > 0 },
+            audioBitrateKbps = audioBitrate.trim().toIntOrNull()?.takeIf { it > 0 } ?: 128,
         )
         scope.launch { vm.runExport(opts) }
     }
@@ -84,8 +107,10 @@ fun ExportTab(vm: AppViewModel) {
             Column(Modifier.padding(14.dp)) {
                 OutlinedTextField(
                     value = sourceUrl, onValueChange = { sourceUrl = it },
-                    label = { Text("Source file path or content:// URI") },
-                    supportingText = { Text("Local files, SAF documents, or direct HTTP(S) URLs.") },
+                    label = { Text("Source file path or URI") },
+                    supportingText = {
+                        Text("Local files, SAF documents, direct HTTP(S), or SMB/FTP/WebDAV shares.")
+                    },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -112,18 +137,87 @@ fun ExportTab(vm: AppViewModel) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Streams are copied without re-encoding, so trimming snaps to the nearest " +
-                        "keyframe. The output container is MP4; sources with MP4-compatible " +
-                        "audio/video codecs (e.g. H.264/HEVC + AAC) work best.",
+                    "Stream copy keeps the original tracks and snaps the video start to the " +
+                        "next keyframe. The output container is MP4.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        SectionLabel("RENDER")
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Re-encode H.264 + AAC")
+                        Text(
+                            "Decodes and encodes with Android MediaCodec. Required for " +
+                                "cropping and for codecs MP4 playback devices cannot decode.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = reencode, onCheckedChange = { reencode = it })
+                }
+                if (reencode) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "CROP (STORED PIXELS, 0 = EDGE)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row {
+                        OutlinedTextField(value = cropX, onValueChange = { cropX = it },
+                            label = { Text("Left") }, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true)
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(value = cropY, onValueChange = { cropY = it },
+                            label = { Text("Top") }, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row {
+                        OutlinedTextField(value = cropW, onValueChange = { cropW = it },
+                            label = { Text("Width") }, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true)
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(value = cropH, onValueChange = { cropH = it },
+                            label = { Text("Height") }, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Crop values are in the stored (pre-rotation) frame; width and height " +
+                            "are rounded down to even numbers. Blank fields mean the full frame/edge.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        OutlinedTextField(value = videoBitrate, onValueChange = { videoBitrate = it },
+                            label = { Text("Video kbps (auto)") }, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true)
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(value = audioBitrate, onValueChange = { audioBitrate = it },
+                            label = { Text("Audio kbps") }, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true)
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = { saveLauncher.launch("clip.mp4") },
                     enabled = sourceUrl.isNotBlank() && progress == null,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Export clip") }
+                ) { Text(if (reencode) "Export re-encoded clip" else "Export clip") }
             }
         }
     }

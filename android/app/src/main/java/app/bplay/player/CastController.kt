@@ -180,13 +180,14 @@ class CastController {
     }
 
     /** Push a media URL to the renderer and start playback. */
-    suspend fun play(url: String, title: String) = withContext(Dispatchers.IO) {
+    suspend fun play(url: String, title: String, audio: Boolean = false) = withContext(Dispatchers.IO) {
         val d = _selected.value ?: run {
             _status.value = "No cast device selected"
             return@withContext
         }
         _status.value = "Casting to ${d.name}…"
-        val metadata = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${escape(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res>${escape(url)}</res></item></DIDL-Lite>"""
+        val upnpClass = if (audio) "object.item.audioItem.musicTrack" else "object.item.videoItem"
+        val metadata = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${escape(title)}</dc:title><upnp:class>$upnpClass</upnp:class><res>${escape(url)}</res></item></DIDL-Lite>"""
         val setOk = soap(
             d.avTransportUrl,
             "AVTransport:1",

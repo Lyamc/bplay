@@ -183,10 +183,14 @@ application sandbox.
 - Both the main player and `PreviewPlayer` use the direct `MpvNative` C host;
   the Gradle `dev.jdtech.mpv:libmpv` AAR supplies the prebuilt libmpv/libav
   native binaries only (no Java MPVLib API is used).
-- Export uses Android `MediaExtractor`/`MediaMuxer` to copy audio/video tracks
-  with optional keyframe-accurate trim; the bundled libmpv's libavcodec is
-  built with `--disable-muxers --disable-encoders --disable-filters`, so
-  re-encoding and pixel cropping are not available.
+- Export defaults to stream copy with Android `MediaExtractor`/`MediaMuxer` and
+  optional keyframe-accurate trim. Optional re-encode uses Android `MediaCodec`
+  (H.264, or HEVC when no H.264 encoder accepts the frame, plus AAC-LC audio)
+  and supports stored-pixel cropping; the bundled libmpv's libavcodec is built
+  with `--disable-muxers --disable-encoders --disable-filters`, so mpv's own
+  encoding/crop filters are not used. Local/SAF, direct HTTP(S), and
+  SMB/FTP/WebDAV share sources are all accepted (network shares use the native
+  stream token table and a seekable `MediaDataSource`).
 - Audio effects (3-band equalizer, dynamics compressor, stereo widening and
   headphone spatialization) use Android's `AudioEffect` framework on mpv's
   AudioTrack session rather than libavfilter. Sound output still takes effect

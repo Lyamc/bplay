@@ -177,12 +177,19 @@ widening/binaural map to the platform Virtualizer.
 
 ## Clip export and casting
 
-`ExportWorker` uses Android `MediaExtractor` + `MediaMuxer` to copy selected
-audio/video tracks into an MP4 with optional trim (video starts on the next sync
-frame at/after the requested start; timestamps are rebased to zero). Output is
-written to a cache file and then copied into the SAF destination URI. The
-bundled libavcodec is decoder-only (`--disable-muxers --disable-encoders
---disable-filters`), so mpv encoding/crop is not used.
+`ExportWorker` defaults to Android `MediaExtractor` + `MediaMuxer` stream copy
+of selected audio/video tracks into an MP4 with optional trim (video starts on
+the next sync frame at/after the requested start; timestamps are rebased to
+zero). When re-encode is enabled, `MediaTranscoder` decodes video and audio
+with `MediaCodec`, copies cropped video frames through flexible YUV `Image`
+buffers, encodes H.264 (falling back to HEVC) and AAC-LC, and combines the
+temporary encoded tracks into the final MP4. Network-share sources are opened
+through a seekable `MediaDataSource` backed by `NativeSmbStream` stream handles
+(token released when export closes), so credentials never enter a URL and no
+local HTTP server is needed. Output is written to a cache file and then copied
+into the SAF destination URI. The bundled libavcodec is decoder-only
+(`--disable-muxers --disable-encoders --disable-filters`), so mpv encoding/crop
+is not used.
 
 `LocalCastServer` exposes local file/content media and opaque native stream
 tokens (`bpsmb://`/`bpftp://`/`bpdav://`) through an ephemeral, random-path HTTP
