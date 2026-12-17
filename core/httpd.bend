@@ -1,7 +1,7 @@
 # A tiny HTTP/1.1 server: one spawned task per connection, `Connection: close`
 # on every answer. Enough for mpv's range reader and the app's JSON calls.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./api.bend as A
 
 type Reply is Data:

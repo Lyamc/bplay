@@ -66,7 +66,9 @@ import app.bplay.ui.components.ThumbnailCache
 import kotlin.math.roundToInt
 import app.bplay.player.PlaybackService
 import app.bplay.player.PlayerHolder
+import app.bplay.player.PlayerSettingsController
 import app.bplay.player.PreviewSource
+import app.bplay.player.ShaderManager
 import app.bplay.player.Stereo3d
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -237,21 +239,22 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         }
     }
 
-    /** Save a user-imported visualizer shader. */
-    fun addVisualizerShader(name: String, source: String) {
-        val shader = Shader(
-            id = "viz-" + UUID.randomUUID().toString().take(8),
-            name = name, source = source, path = source,
-            enabled = true, builtIn = false,
+    private val shaderManager: ShaderManager by lazy {
+        ShaderManager(
+            context = context,
+            prefs = prefs,
+            scope = viewModelScope,
+            applySettings = { applyVideoSettings() },
+            notify = { message(it) },
         )
-        prefs.update { it.copy(visualizerShaders = it.visualizerShaders + shader,
-            musicShaderId = shader.id, musicVisualizer = "shader") }
-        message("Added visualizer shader: $name")
     }
 
-    fun removeVisualizerShader(shader: Shader) {
-        prefs.update { it.copy(visualizerShaders = it.visualizerShaders.filterNot { s -> s.id == shader.id }) }
-    }
+    /** Save a user-imported visualizer shader. */
+    fun addVisualizerShader(name: String, source: String) =
+        shaderManager.addVisualizerShader(name, source)
+
+    fun removeVisualizerShader(shader: Shader) =
+        shaderManager.removeVisualizerShader(shader)
 
     fun profiles(): List<QualityPreset> = profileStore.all()
 
@@ -1147,7 +1150,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         viewModelScope.launch {
             val url = resolvePlaybackUrl(item) ?: return@launch
             _resumePrompt.value = null
-            controller.setMedia(url, item.title, 0.0)
+            controller.setMedia(url, item.title, 0.0, audioOnly = item.kind == "audio")
         }
     }
 
@@ -2024,7 +2027,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                 )
             }
             controller.applySettings(effectiveSettings(item.uri))
-            controller.setMedia(url, item.title, startAt)
+            controller.setMedia(url, item.title, startAt, audioOnly = item.kind == "audio")
             storedDurationFix(item.uri).takeIf { it > 0.0 }?.let { controller.setDurationFix(it) }
             applyRememberedAspect(item.uri)
             if (item.viaCore) {
@@ -2349,348 +2352,83 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         refreshHistory()
     }
 
-    private val _settingsInitialTab = MutableStateFlow(1)
-    val settingsInitialTab: StateFlow<Int> = _settingsInitialTab.asStateFlow()
-
-    fun openSettings(tab: Int = 1) {
-        _settingsInitialTab.value = tab
-        navigateTo(Screen.Settings)
+    private val playerSettings: PlayerSettingsController by lazy {
+        PlayerSettingsController(
+            prefs = prefs,
+            controller = { controller },
+            navigate = { navigateTo(it) },
+            currentItem = { _queue.value.current },
+            applySettings = { applyVideoSettings() },
+            notify = { message(it) },
+            resolveUrl = { resolveUrl(it) },
+        )
     }
+
+    val settingsInitialTab: StateFlow<Int> get() = playerSettings.settingsInitialTab
+    val settingsFromPlayer: StateFlow<Boolean> get() = playerSettings.settingsFromPlayer
+    val sessionChips: StateFlow<ChipOverride> get() = playerSettings.sessionChips
+
+    fun openSettings(tab: Int = 1) = playerSettings.openSettings(tab)
 
     /** Open Settings from the player without stopping playback. */
-    private val _settingsFromPlayer = MutableStateFlow(false)
-    val settingsFromPlayer: StateFlow<Boolean> = _settingsFromPlayer.asStateFlow()
-    fun openSettingsFromPlayer() {
-        val st = PlayerHolder.peek()?.state?.value
-        val isAudioNow = st != null && (st.audioOnly || !st.hasVideo)
-        _settingsInitialTab.value = if (isAudioNow) 3 else 2
-        _settingsFromPlayer.value = true
-        navigateTo(Screen.Settings)
-    }
-    fun consumeSettingsFromPlayer() {
-        _settingsFromPlayer.value = false
-    }
+    fun openSettingsFromPlayer() = playerSettings.openSettingsFromPlayer()
+
+    fun consumeSettingsFromPlayer() = playerSettings.consumeSettingsFromPlayer()
 
     fun applyVideoSettings() {
         controller.applySettings(effectiveSettings())
     }
 
-    private val _sessionChips = MutableStateFlow(ChipOverride())
-    val sessionChips: StateFlow<ChipOverride> = _sessionChips.asStateFlow()
-
     /** Saved defaults, plus a file or session override when one is active. */
-    fun effectiveSettings(uri: String? = _queue.value.current?.uri): Settings {
-        val defaults = prefs.settings.value
-        return PlayerChips.merge(defaults, PlayerChips.overlay(defaults, _sessionChips.value, uri))
-    }
+    fun effectiveSettings(uri: String? = _queue.value.current?.uri): Settings =
+        playerSettings.effectiveSettings(uri)
 
-    fun setChipPersist(mode: String) {
-        prefs.update { it.copy(chipPersist = mode) }
-        _sessionChips.value = ChipOverride()
-        applyVideoSettings()
-        applyRememberedAspect()
-    }
+    fun setChipPersist(mode: String) = playerSettings.setChipPersist(mode)
 
     /** Drop session chip changes when the player is closed. */
-    private fun endChipSession() {
-        if (PlayerChips.mode(prefs.settings.value) != PlayerChips.SESSION) return
-        if (_sessionChips.value.isEmpty()) return
-        _sessionChips.value = ChipOverride()
-        applyVideoSettings()
-        applyRememberedAspect()
-    }
+    private fun endChipSession() = playerSettings.endChipSession()
 
-    private fun applyRememberedAspect(uri: String? = _queue.value.current?.uri) {
-        val mode = PlayerChips.aspect(prefs.settings.value, _sessionChips.value, uri)
-        if (controller.state.value.aspect != mode) controller.setAspect(mode)
-    }
-
-    private fun persistChip(transform: (ChipOverride) -> ChipOverride) {
-        val defaults = prefs.settings.value
-        val uri = _queue.value.current?.uri
-        val base = PlayerChips.overlay(defaults, _sessionChips.value, uri)
-        val next = PlayerChips.normalize(transform(base), defaults)
-        when (PlayerChips.mode(defaults)) {
-            PlayerChips.FILE -> {
-                if (uri.isNullOrBlank()) return
-                val map = PlayerChips.parse(defaults.chipFiles)
-                if (next.isEmpty()) map.remove(uri) else {
-                    map.remove(uri)
-                    map[uri] = next
-                }
-                prefs.update { it.copy(chipFiles = PlayerChips.encode(PlayerChips.trim(map))) }
-            }
-            PlayerChips.PERMANENT -> Unit
-            else -> _sessionChips.value = next
-        }
-    }
+    private fun applyRememberedAspect(uri: String? = _queue.value.current?.uri) =
+        playerSettings.applyRememberedAspect(uri)
 
     /** Player toggle. On uses the safe hardware path; off is software decode. */
-    fun setHardwareDecoding(enabled: Boolean) {
-        val chosen = if (enabled) "auto-safe" else "off"
-        if (PlayerChips.mode(prefs.settings.value) == PlayerChips.PERMANENT) {
-            prefs.update { it.copy(hwdec = chosen) }
-        } else {
-            persistChip { it.copy(hwdec = chosen) }
-        }
-        applyVideoSettings()
-        message(if (enabled) "Hardware decoding on" else "Software decoding")
-    }
+    fun setHardwareDecoding(enabled: Boolean) = playerSettings.setHardwareDecoding(enabled)
 
     /** Compress HDR video onto an SDR screen. Off clips highlights instead. */
-    fun setToneMappingEnabled(enabled: Boolean) {
-        if (PlayerChips.mode(prefs.settings.value) == PlayerChips.PERMANENT) {
-            prefs.update { it.copy(toneMapHdr = enabled) }
-        } else {
-            persistChip { it.copy(toneMapHdr = enabled) }
-        }
-        applyVideoSettings()
-        message(if (enabled) "Tone mapping on" else "Tone mapping off")
-    }
+    fun setToneMappingEnabled(enabled: Boolean) = playerSettings.setToneMappingEnabled(enabled)
 
     /** Expand SDR video onto an HDR screen. Off leaves it in SDR. */
-    fun setInverseToneMappingEnabled(enabled: Boolean) {
-        if (PlayerChips.mode(prefs.settings.value) == PlayerChips.PERMANENT) {
-            prefs.update { it.copy(inverseToneMap = enabled) }
-        } else {
-            persistChip { it.copy(inverseToneMap = enabled) }
-        }
-        applyVideoSettings()
-        message(if (enabled) "Inverse tone mapping on" else "Inverse tone mapping off")
-    }
+    fun setInverseToneMappingEnabled(enabled: Boolean) =
+        playerSettings.setInverseToneMappingEnabled(enabled)
 
     /** Flatten a 3D video to one eye, or show the source layout unchanged. */
-    fun toggleStereoFlatten() {
-        val live = effectiveSettings()
-        val info = Stereo3d.detect(controller.state.value, live)
-        if (!info.is3d) return
-        val flatten = live.stereoPlayAs2d
-        if (PlayerChips.mode(prefs.settings.value) == PlayerChips.PERMANENT) {
-            if (flatten) prefs.update { it.copy(stereoPlayAs2d = false, stereoOutput = info.layout) }
-            else prefs.update { it.copy(stereoPlayAs2d = true) }
-        } else if (flatten) {
-            persistChip { it.copy(stereoPlayAs2d = false, stereoOutput = info.layout) }
-        } else {
-            persistChip { it.copy(stereoPlayAs2d = true) }
-        }
-        applyVideoSettings()
-        message(if (flatten) "3D" else "3D->2D")
-    }
+    fun toggleStereoFlatten() = playerSettings.toggleStereoFlatten()
 
     /** Advance SBS, TAB, AFR, A3D and pack the frame into that layout. */
-    fun cycleStereoFormat() {
-        val live = effectiveSettings()
-        val info = Stereo3d.detect(controller.state.value, live)
-        if (!info.is3d) return
-        val output = Stereo3d.outputOf(live, info)
-        val shown = Stereo3d.activeFormat(info, output)
-        val next = Stereo3d.nextFormat(shown)
-        if (PlayerChips.mode(prefs.settings.value) == PlayerChips.PERMANENT) {
-            prefs.update { it.copy(stereoPlayAs2d = false, stereoOutput = next) }
-        } else {
-            persistChip { it.copy(stereoPlayAs2d = false, stereoOutput = next) }
-        }
-        applyVideoSettings()
-        message(Stereo3d.conversionLabel(info, next))
-    }
+    fun cycleStereoFormat() = playerSettings.cycleStereoFormat()
 
     /** Aspect chip and the aspect menu. Follows the player-toggle persistence. */
-    fun setPlayerAspect(mode: String) {
-        if (PlayerChips.mode(prefs.settings.value) == PlayerChips.PERMANENT) {
-            prefs.update { it.copy(chipAspect = mode) }
-        } else {
-            persistChip { it.copy(aspect = mode) }
-        }
-        controller.setAspect(mode)
-    }
+    fun setPlayerAspect(mode: String) = playerSettings.setPlayerAspect(mode)
 
     /** Apply a quality preset, keeping personal fields (language, seek, accent, sort). */
-    fun applyQualityProfile(profile: QualityProfile) {
-        prefs.update { QualityPresets.apply(it, profile) }
-        applyVideoSettings()
-        message("Applied ${profile.label}")
-    }
+    fun applyQualityProfile(profile: QualityProfile) = playerSettings.applyQualityProfile(profile)
 
     /** The current media, windowed to three seconds around its position. */
-    fun currentPreview(): PreviewSource? {
-        val item = _queue.value.current ?: return null
-        val url = resolveUrl(item) ?: return null
-        val pos = controller.state.value.position
-        return PreviewSource(url, (pos - 1.5).coerceAtLeast(0.0), pos + 1.5)
-    }
+    fun currentPreview(): PreviewSource? = playerSettings.currentPreview()
 
     // ---------------------------------------------------------------- shaders
 
-    private val shaderDir: File
-        get() = File(context.filesDir, "shaders").apply { mkdirs() }
-
     /** Copy a bundled shader in and add it to the chain. */
-    fun addBuiltInShader(preset: BuiltInShader) {
-        val existing = prefs.settings.value.shaders.firstOrNull { it.id == preset.id }
-        if (existing != null) {
-            if (!existing.enabled) setShaderEnabled(existing, true)
-            return
-        }
-        viewModelScope.launch {
-            try {
-                val file = withContext(Dispatchers.IO) {
-                    val out = File(shaderDir, preset.asset.substringAfterLast('/'))
-                    context.assets.open(preset.asset).use { input ->
-                        out.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    out
-                }
-                val shader = Shader(
-                    id = preset.id,
-                    name = preset.name,
-                    source = "asset://${preset.asset}",
-                    path = file.absolutePath,
-                    enabled = true,
-                    builtIn = true,
-                )
-                prefs.update { it.copy(shaders = it.shaders + shader) }
-                applyVideoSettings()
-                message("Added ${preset.name}")
-            } catch (e: Exception) {
-                message("Could not add ${preset.name}: ${e.message}")
-            }
-        }
-    }
+    fun addBuiltInShader(preset: BuiltInShader) = shaderManager.addBuiltInShader(preset)
 
-    fun addShaderFromUrl(rawUrl: String) {
-        val url = rawUrl.trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            message("Enter an http(s) shader URL")
-            return
-        }
-        // Reject SSRF targets (loopback, private/LAN, link-local) before any
-        // connection is made. A shader URL comes from the user, not a remote
-        // response, so public http(s) is allowed.
-        when (val check = NetworkSafety.openSafe(url, allowLoopback = false, allowLan = false)) {
-            is NetworkSafety.Check.Ok -> check.connection.disconnect()
-            is NetworkSafety.Check.Rejected -> {
-                message("Shader URL not allowed: ${check.reason}")
-                return
-            }
-        }
-        viewModelScope.launch {
-            try {
-                val (name, file) = withContext(Dispatchers.IO) { downloadShader(url) }
-                addShaderEntry(name, url, file)
-            } catch (e: Exception) {
-                message("Shader download failed: ${e.message}")
-            }
-        }
-    }
+    fun addShaderFromUrl(rawUrl: String) = shaderManager.addShaderFromUrl(rawUrl)
 
-    fun addShaderFromUri(uri: Uri) {
-        viewModelScope.launch {
-            try {
-                val (name, file) = withContext(Dispatchers.IO) { copyShader(uri) }
-                addShaderEntry(name, uri.toString(), file)
-            } catch (e: Exception) {
-                message("Could not add shader: ${e.message}")
-            }
-        }
-    }
+    fun addShaderFromUri(uri: Uri) = shaderManager.addShaderFromUri(uri)
 
-    private fun addShaderEntry(name: String, source: String, file: File) {
-        val shader = Shader(
-            id = UUID.randomUUID().toString().take(8),
-            name = name,
-            source = source,
-            path = file.absolutePath,
-            enabled = true,
-        )
-        prefs.update { it.copy(shaders = it.shaders + shader) }
-        applyVideoSettings()
-        message("Added shader $name")
-    }
+    fun setShaderEnabled(shader: Shader, enabled: Boolean) =
+        shaderManager.setShaderEnabled(shader, enabled)
 
-    fun setShaderEnabled(shader: Shader, enabled: Boolean) {
-        prefs.update { s ->
-            s.copy(shaders = s.shaders.map { if (it.id == shader.id) it.copy(enabled = enabled) else it })
-        }
-        applyVideoSettings()
-    }
-
-    fun removeShader(shader: Shader) {
-        prefs.update { s -> s.copy(shaders = s.shaders.filterNot { it.id == shader.id }) }
-        if (!shader.builtIn) {
-            // Only delete files inside our shader directory with a plain name.
-            runCatching {
-                val f = File(shader.path)
-                val canonical = f.canonicalPath
-                val root = shaderDir.canonicalPath
-                if (canonical.startsWith(root + File.separator) &&
-                    f.name.matches(Regex("[A-Za-z0-9._-]+"))
-                ) f.delete()
-            }
-        }
-        applyVideoSettings()
-    }
-
-    private fun downloadShader(url: String): Pair<String, File> {
-        val conn = when (val check = NetworkSafety.openSafe(
-            url, allowLoopback = false, allowLan = false,
-            connectTimeout = 15_000, readTimeout = 30_000,
-        )) {
-            is NetworkSafety.Check.Ok -> check.connection
-            is NetworkSafety.Check.Rejected -> throw IOException(check.reason)
-        }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP $code")
-            val base = url.substringBefore('?').substringAfterLast('/')
-                .ifBlank { "shader.glsl" }
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .let { if (it.endsWith(".glsl") || it.endsWith(".hook")) it else "$it.glsl" }
-            val file = File(shaderDir, "${UUID.randomUUID().toString().take(8)}-$base")
-            try {
-                val maxBytes = 2 * 1024 * 1024
-                conn.inputStream.use { input ->
-                    file.outputStream().use { output ->
-                        val buf = ByteArray(8192)
-                        var total = 0
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            total += n
-                            if (total > maxBytes) throw IOException("shader too large")
-                            output.write(buf, 0, n)
-                        }
-                    }
-                }
-                if (file.length() == 0L) throw IOException("empty shader")
-                return base to file
-            } catch (e: Exception) {
-                runCatching { file.delete() }
-                throw e
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun copyShader(uri: Uri): Pair<String, File> {
-        val display = queryDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "shader.glsl"
-        val clean = display.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val file = File(shaderDir, "${UUID.randomUUID().toString().take(8)}-$clean")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IOException("could not open shader file")
-        if (file.length() == 0L) {
-            file.delete()
-            throw IOException("empty shader")
-        }
-        return display to file
-    }
-
-    private fun queryDisplayName(uri: Uri): String? = runCatching {
-        context.contentResolver
-            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-    }.getOrNull()
+    fun removeShader(shader: Shader) = shaderManager.removeShader(shader)
 
     fun openIncoming(uri: Uri) {
         when (uri.scheme?.lowercase(Locale.US)) {
@@ -2737,7 +2475,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         )
     }
 
-    /** Play a resolved bplay URI, used by the parallel SDF shell. */
+    /** Play a resolved bplay URI, used by incoming external intents and the shared shell. */
     fun playUri(uri: String, title: String, kind: String) {
         if (uri.isBlank()) return
         val name = title.ifBlank { DisplayNames.humanize(uri) }

@@ -52,7 +52,7 @@ The rules and state machines live in total, `@unsafe`-free Bend modules under
 | `metadata.bend` | SSRF-safe outbound URL policy |
 | `thumbs.bend` | deterministic thumbnail keys and fit policy |
 | `telemetry.bend` | bounded telemetry sample ring |
-| `viz.bend` | visualizer level computation |
+| `viz.bend` | pure band-to-bar policy and legacy synthetic fallback (UI uses the real Android visualizer tap) |
 | `discovery.bend` | LAN host merge/sort |
 | `backup.bend` | store export/import |
 | `db.bend`, `store.bend`, `migrate.bend` | unified `bplay.wal` storage and one-time legacy import |
@@ -149,19 +149,42 @@ Share passwords are encrypted with `bdb_engine/Crypto.bend`
 app's private data directory. Legacy plaintext share rows are read
 transparently and rewritten encrypted on the next save.
 
+## Audio tap and visualizers
+
+`MpvController` generates an audio session id in `AudioTap` and passes it to
+libmpv as `--audiotrack-session-id`, so the `audiotrack` AO's AudioTrack belongs
+to a session unique to BPlay. When a visualizer is enabled, `AudioTap` attaches
+`android.media.audiofx.Visualizer` to that session on a private Looper thread
+and publishes 20 Hz analysis frames: 32 log-spaced FFT bands (40 Hz–16 kHz),
+bass/mid/treble aggregates, an RMS level and a 64-point waveform. Android's
+Visualizer API requires `RECORD_AUDIO`; the permission is requested only when a
+visualizer is active and the tap captures BPlay's playback session, never the
+microphone.
+
+Compose `MusicDisplay` renders the bands/waveform/spectrogram/meter from
+`AudioTap.frame`; `VisualizerShaderView` supplies the real `u_level`, `u_bass`,
+`u_mid`, `u_treble`, `u_bands[32]` uniforms, reports shader compile/link errors
+instead of failing silently, and accepts a rendered lyric bitmap through
+`u_lyric`/`u_lyric_alpha` when GPU lyric compositing is enabled. `core/viz.bend`
+remains as a pure policy/legacy fallback and is still covered by tests.
+
 ## UI shells
 
 The Android app is built from one source tree with two Gradle `shell` flavors:
 
 - **Compose** (`compose`, default): `MainActivity` is the launcher and owns the
-  Compose screens, persistent mini player and playback controls.
-- **SDF** (`sdf`): `SdfActivity` is the launcher and renders
-  `app/bplay/sdf/BPlaySdfView.java`; it uses the same engine, `bplay.wal`
-  settings and process-wide player, handing playback to the Compose player via
-  `MainActivity.ACTION_PLAY_URI`.
+  Compose screens, persistent mini player, player controls and settings.
+- **SDF** (`sdf`): deliberately a focused diagnostic shell, not a second full
+  front end. `SdfActivity` hosts a compact raymarched OpenGL ES 3.0 surface
+  (`app/bplay/sdf/BPlaySdfView.java`) driven by the shared `AudioTap`, displays
+  live FPS/GL/engine/audio diagnostics from the shared `AppViewModel`, and
+  forwards media intents/open-app actions to `MainActivity`. Browsing,
+  queue/playback UI and settings are maintained only in the Compose shell.
 
-Both flavors use application id `app.bplay` and `PlayerHolder` keeps one
-libmpv instance across shells.
+Both flavors use application id `app.bplay`, and `PlayerHolder` keeps one
+libmpv instance per process. The Android shell is split into focused files
+(`SettingsScreen` + tab files/common options, `PlayerScreen` + `PlayerControls`,
+`AppViewModel` + `ShaderManager`/`PlayerSettingsController`).
 
 ## Verification
 
@@ -191,3 +214,6 @@ the other pure policy modules are `@unsafe`-free.
   `core/engine_browse.bend`).
 - Local `file://` streaming stays disabled in the core; SAF files use the
   detached-fd protocol.
+- The audio visualizer uses a session-scoped Visualizer effect on BPlay's own
+  AudioTrack session (generated via `AudioManager.generateAudioSessionId()`) and
+  does not record microphone input.

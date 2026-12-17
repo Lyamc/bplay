@@ -1,7 +1,7 @@
 import Base
-import ../../../networking/bnet/bnet_smb/smb1.bend as S1
-import ../../../networking/bnet/bnet_smb/net.bend as N
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/smb1.bend as S1
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 
 # Standalone SMB1/CIFS smoke test. Point at an SMB1 share and run:
 #   bend core/t_smb1.bend -o _tmp/t_smb1.exe && .\_tmp\t_smb1.exe

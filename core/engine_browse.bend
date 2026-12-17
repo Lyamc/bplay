@@ -12,9 +12,9 @@ import ./store.bend as S
 import ./ftp.bend as F
 import ./dav.bend as D
 import ./discovery.bend as Dsc
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/net.bend as N
-import ../../../networking/bnet/bnet_smb/smb.bend as B
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/smb.bend as B
 
 def Entries() -> Type:
   Result<&1, &1, U32 & String, List<&2, N.Entry>>

@@ -1,6 +1,6 @@
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/crypto.bend as C
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/crypto.bend as C
 import ./testing.bend as T
 
 def chk(name: String, got: List<&2, U32>, +want: String) -> IO(Unit):

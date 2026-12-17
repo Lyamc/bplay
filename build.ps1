@@ -202,11 +202,11 @@ $bendOpt = if ($FastCore) { '-O0' } else { '-O1' }
 $coreSources = @()
 $coreSources += Get-ChildItem (Join-Path $root 'core') -Filter *.bend -File |
     Where-Object { $_.Name -notlike 't_*.bend' } | Select-Object -ExpandProperty FullName
-foreach ($rel in @('..\networking\bnet\bnet_smb', '..\networking\bend-tls', '..\databases\bdb')) {
-    $dep = Join-Path $root $rel
-    if (Test-Path $dep) {
-        $coreSources += Get-ChildItem $dep -Filter *.bend -File -Recurse | Select-Object -ExpandProperty FullName
-    }
+$vendor = Join-Path $root 'vendor'
+if (Test-Path $vendor) {
+    $coreSources += Get-ChildItem $vendor -File -Recurse |
+        Where-Object { $_.Extension -in @('.bend', '.c', '.h', '.js') } |
+        Select-Object -ExpandProperty FullName
 }
 $coreHash = Get-FileHashText $coreSources
 

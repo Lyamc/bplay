@@ -4,7 +4,7 @@
 # original; if parsing fails, the original Db is returned unchanged.
 import Base
 import ./db.bend as D
-import ../../../databases/bdb/bdb_engine/Json.bend as J
+import ../vendor/databases/bdb/bdb_engine/Json.bend as J
 
 type Rec is Data:
   Rec{table: String, key: String, val: String}

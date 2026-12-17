@@ -5,12 +5,12 @@
 #
 #   bpcore --port=47111 --data=/data/user/0/app.bplay/files/core
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./httpd.bend as H
 import ./api.bend as A
 import ./store.bend as S
 import ./credentials.bend as K
-import ../../../networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
 import ./serve.bend as V
 import ./migrate.bend as M
 

@@ -1,5 +1,5 @@
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./testing.bend as T
 
 def main() -> IO(Unit):

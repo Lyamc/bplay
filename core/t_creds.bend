@@ -1,8 +1,8 @@
 import Base
 import ./credentials.bend as K
 import ./serve.bend as V
-import ../../../networking/bnet/bnet_smb/net.bend as N
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 
 def show_browse(r: V.Entries()) -> IO(Unit):
   match r:

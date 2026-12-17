@@ -2,8 +2,8 @@
 # small namespace-agnostic XML scanner, and ranged GET streaming forwarded
 # to the player. Basic auth only; TLS is out of scope for the core.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
 
 def Resp() -> Type:
   Result<&1, &1, U32 & String, U32 & List<&2, U32>>

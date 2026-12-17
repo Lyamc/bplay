@@ -6,10 +6,10 @@
 # Writes append one WAL record, so updating one setting no longer rewrites 120
 # keys, and a crash replays to the last committed record.
 import Base
-import ../../../databases/bdb/bdb_storage/Protocol.bend as S
-import ../../../databases/bdb/bdb_sql/Protocol.bend as SQL
-import ../../../databases/bdb/bdb_value/Protocol.bend as V
-import ../../../databases/bdb/bdb_engine/Crypto.bend as Crypto
+import ../vendor/databases/bdb/bdb_storage/Protocol.bend as S
+import ../vendor/databases/bdb/bdb_sql/Protocol.bend as SQL
+import ../vendor/databases/bdb/bdb_value/Protocol.bend as V
+import ../vendor/databases/bdb/bdb_engine/Crypto.bend as Crypto
 
 type Db is Data:
   Db{store: S.Store, path: String}

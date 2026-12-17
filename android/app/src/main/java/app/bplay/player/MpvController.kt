@@ -246,6 +246,10 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         lib.setOptionString("gpu-context", "android")
         lib.setOptionString("opengl-es", "yes")
         lib.setOptionString("ao", "audiotrack,opensles")
+        // Give mpv's AudioTrack a known session id so the real-time visualizer
+        // tap can attach to this app's own playback stream (never the mic).
+        val tapSession = AudioTap.sessionId(appContext)
+        lib.setOptionString("audiotrack-session-id", tapSession.toString())
         lib.setOptionString("hwdec", hwdecName(s.hwdec))
         // MPEG-4 Part 2 (Xvid/DivX) hardware decoders (notably Adreno) can
         // produce a broken playback clock, so keep that codec in software.

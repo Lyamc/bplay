@@ -2,8 +2,8 @@
 # a Unix/DOS LIST fallback, SIZE, and REST+RETR ranged streaming forwarded
 # straight to the player's HTTP connection.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
 
 type Ftp is Type:
   Ftp{sock: Socket, mlsd: Bool}

@@ -1,7 +1,7 @@
 # Runtime test for the 64-bit Range parser and session reuse ledger.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
 import ./testing.bend as T
 
 def bshow(b: Bool) -> String:

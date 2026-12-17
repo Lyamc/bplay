@@ -4,8 +4,8 @@
 # normal contiguous body while several NAS sessions work concurrently.
 
 import Base
-import ../../../networking/bnet/bnet_smb/smb.bend as B
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/smb.bend as B
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 
 type Chunk is Data:
   CData{bs: List<&2, U32>}

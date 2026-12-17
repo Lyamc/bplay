@@ -1,7 +1,7 @@
 # Request parsing and JSON helpers. Every handler answers one HTTP request;
 # long-lived readers (media streams) are handled in main.bend.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 
 type Req is Data:
   Q{method: String, path: String, query: String, body: String, head: String}

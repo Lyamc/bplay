@@ -150,6 +150,49 @@ object ThumbnailCache {
             if (result == null && remote) failed.add(key)
             result
         }
+
+    /** Album art / cover image: embedded picture first, then a video frame. */
+    suspend fun loadCover(context: Context, key: String, url: String): ImageBitmap? =
+        withContext(Dispatchers.IO) {
+            cache.get(key)?.let { return@withContext it.asImageBitmap() }
+            if (failed.contains(key)) return@withContext null
+            val remote = url.startsWith("http://") || url.startsWith("https://")
+            suspend fun decode(): ImageBitmap? {
+                val retriever = MediaMetadataRetriever()
+                return try {
+                    if (remote) {
+                        retriever.setDataSource(url, emptyMap<String, String>())
+                    } else if (url.startsWith("content://")) {
+                        retriever.setDataSource(context, Uri.parse(url))
+                    } else {
+                        retriever.setDataSource(url.removePrefix("file://"))
+                    }
+                    val embedded = retriever.embeddedPicture
+                    val raw = if (embedded != null) {
+                        android.graphics.BitmapFactory.decodeByteArray(embedded, 0, embedded.size)
+                    } else {
+                        retriever.getFrameAtTime(2_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                    }
+                    val frame = raw ?: return null
+                    val targetW = frame.width.coerceAtMost(640).coerceAtLeast(1)
+                    val targetH = (frame.height.toDouble() * targetW / frame.width.coerceAtLeast(1))
+                        .roundToInt().coerceAtLeast(1)
+                    val scaled = if (targetW != frame.width) {
+                        Bitmap.createScaledBitmap(frame, targetW, targetH, true)
+                    } else frame
+                    cache.put(key, scaled)
+                    scaled.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            val result = if (remote) remoteSlots.withPermit { decode() } else decode()
+            if (result == null && remote) failed.add(key)
+            result
+        }
 }
 
 @Composable

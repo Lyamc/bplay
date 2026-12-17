@@ -30,9 +30,7 @@ object PlayerHolder {
 
     /** Activity opened when tapping the foreground playback notification. */
     @Volatile
-    var notificationTarget: Class<*> =
-        if (app.bplay.BuildConfig.SHELL == "compose") MainActivity::class.java
-        else app.bplay.sdf.SdfActivity::class.java
+    var notificationTarget: Class<*> = MainActivity::class.java
 
     /** Logical media URI (e.g. smb://share/path) for the currently loaded item. */
     @Volatile

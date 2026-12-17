@@ -18,7 +18,7 @@ import ./browse.bend as Br
 import ./thumbs.bend as TH
 import ./telemetry.bend as T
 import ./viz.bend as V
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 
 def ok_json() -> String:
   "{\"ok\":true}"

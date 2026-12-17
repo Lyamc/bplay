@@ -1,6 +1,6 @@
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/smb.bend as S
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/smb.bend as S
 
 def show_dents(xs: List<&2, S.Dent>) -> IO(Unit):
   match xs:

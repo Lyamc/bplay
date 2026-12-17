@@ -49,9 +49,11 @@ $sigFile = Join-Path $OutDir "$name.smoke.sig"
 $deps = @($Module, $stub)
 $deps += Get-ChildItem (Join-Path $root 'core') -Filter *.bend -File |
     Where-Object { $_.Name -notlike 't_*.bend' } | Select-Object -ExpandProperty FullName
-foreach ($rel in @('..\networking\bnet\bnet_smb', '..\networking\bend-tls', '..\databases\bdb')) {
-    $dep = Join-Path $root $rel
-    if (Test-Path $dep) { $deps += Get-ChildItem $dep -Filter *.bend -File -Recurse | Select-Object -ExpandProperty FullName }
+$vendor = Join-Path $root 'vendor'
+if (Test-Path $vendor) {
+    $deps += Get-ChildItem $vendor -File -Recurse |
+        Where-Object { $_.Extension -in @('.bend', '.c', '.h', '.js') } |
+        Select-Object -ExpandProperty FullName
 }
 $deps += Get-ChildItem (Join-Path $root 'core\effs') -Filter *.c -File | Select-Object -ExpandProperty FullName
 $lines = @($deps | Sort-Object | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash + ' ' + $_ })

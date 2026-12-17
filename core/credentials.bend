@@ -8,7 +8,7 @@
 # used. Intentionally small: no TOML dependency beyond the string helpers in
 # util.bend and the file reader in store.bend.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./store.bend as S
 
 type Creds is Data:

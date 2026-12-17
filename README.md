@@ -11,12 +11,12 @@ process or loopback HTTP.
 ```
 Android shell                         native effects (core/effs/)
 -------------                         ---------------------------
-Compose screens / SDF shell           stream_smb.c   async SMB2 pipeline + pool
+Compose screens + SDF diagnostic      stream_smb.c   async SMB2 pipeline + pool
 AppViewModel / MpvController          stream_fd.c    bpfd://pread64 (SAF, no copy)
-NativeSmbStream (JNI tokens)          stream_ftp.c   bpftp:// 64-bit REST
-libmpv via MpvNative (JNI)            stream_dav.c   bpdav:// HTTP Range / TLS
-BPlayEngine (in-process)              mpv_host.c     direct libmpv C API
-                                      mpv_jni.c      MpvNative JNI
+AudioTap (session Visualizer)         stream_ftp.c   bpftp:// 64-bit REST
+NativeSmbStream (JNI tokens)          stream_dav.c   bpdav:// HTTP Range / TLS
+libmpv via MpvNative (JNI)            mpv_host.c     direct libmpv C API
+BPlayEngine (in-process)              mpv_jni.c      MpvNative JNI
                                       host_abi.c     in-process engine ABI
 ```
 
@@ -45,24 +45,24 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the complete design.
 | `PROOF.bend` | Mechanical proofs for `LAWS.bend` |
 | `docs/` | Architecture, API, playback and benchmark notes |
 | `tools/` | Engine smoke/benchmark helpers and regression tests |
+| `vendor/` | Vendored Bend dependencies (bnet_smb, bend-tls, bdb, bcrypto closure) |
 | `build.ps1` | Unified build (proofs, cached effects, APK) |
 
-### External Bend libraries
+### Vendored Bend libraries
 
-The Bend modules import shared libraries that are not vendored in this
-repository. A complete workspace uses this layout (the relative paths in
-`core/` are fixed to it):
+The shared Bend libraries imported by `core/` are vendored under `vendor/`,
+so the repository builds standalone with no sibling checkouts:
 
 ```
-<workspace>/
-  media/bplay/                    this repository
-  networking/bnet/bnet_smb/       SMB/FTP/WebDAV client modules
-  networking/bend-tls/            hashing/AEAD primitives used by bdb Crypto
-  databases/bdb/                  bdb_storage, bdb_sql, bdb_value, bdb_engine
+vendor/
+  networking/bnet/bnet_smb/       SMB/FTP/WebDAV client modules (MIT)
+  networking/bend-tls/src/        hashing/AEAD primitives used by bdb Crypto
+  databases/bdb/                  bdb_storage, bdb_sql, bdb_value, bdb_engine (MIT-0)
+  security/bcrypto/               cipher/hash primitives imported by bnet_smb crypto
 ```
 
-If you keep those libraries elsewhere, either mirror the layout above or
-adjust the relative `import` paths in `core/`.
+See [`vendor/README.md`](vendor/README.md) for upstream provenance, license
+notes and the exact included closure.
 
 ## Requirements
 
@@ -71,7 +71,6 @@ adjust the relative `import` paths in `core/`.
 - Bend compiler (`bend`) on `PATH`
 - `libsmb2` for `arm64-android` (vcpkg port or your own build) and mpv headers
 - Python 3 (only for the optional local tools)
-- The external Bend libraries listed above
 
 Environment overrides (all optional):
 
@@ -113,17 +112,33 @@ The app is built from one source tree with two Gradle `shell` flavors:
 
 - **Compose** (`compose`, default): `MainActivity` is the launcher and owns the
   Compose screens, the persistent mini player and playback.
-- **SDF** (`sdf`, selected with `build.ps1 -Sdf`): `SdfActivity` is the
-  launcher and renders the SDF scene through
-  `app/bplay/sdf/BPlaySdfView.java` against the same engine, `bplay.wal`
-  settings and process-wide player. Playback is handed to the Compose player
-  through `MainActivity.ACTION_PLAY_URI`, so there is still one libmpv instance.
+- **SDF** (`sdf`, selected with `build.ps1 -Sdf`): deliberately a focused
+  *diagnostic shell*, not a second full front end. `SdfActivity` hosts a
+  smaller raymarched OpenGL ES 3.0 SDF surface (`BPlaySdfView`) driven by the
+  same real `AudioTap`, shows live FPS/GL/engine/audio diagnostics, and hands
+  off to `MainActivity` for browsing, playback and settings. Incoming media
+  intents are forwarded to the shared Compose shell, so there is no duplicated
+  screen/action/browse logic to keep in sync.
 
 Both flavors use application id `app.bplay`, so installing one over the other
 keeps the same settings, shares, history and player tokens. Both activity
 classes are packaged; only the launcher and VIEW/SEND intent filters live in
 `android/app/src/<flavor>/AndroidManifest.xml`. The foreground-notification
-tap target follows the flavor through `BuildConfig.SHELL`.
+tap target is always `MainActivity`.
+
+### Real audio visualizers
+
+Music visualizers use `AudioTap`, which gives mpv's `audiotrack` audio output a
+known session id (`--audiotrack-session-id`) and attaches Android's
+`android.media.audiofx.Visualizer` to that exact session. At up to 20 Hz it
+feeds real 32-band log-spaced FFT bands, bass/mid/treble levels, an RMS output
+level and a 64-point waveform to the Compose bar/wave/spectrogram/meter modes,
+the custom GLSL visualizer (`u_level`, `u_bass`, `u_mid`, `u_treble`,
+`u_bands[32]`, optional `u_lyric` texture) and the SDF diagnostic scene. No
+synthetic playback animation is used while playing. Android requires the
+`RECORD_AUDIO` permission for the Visualizer API even for a session-scoped
+effect; BPlay requests it when a visualizer is enabled and never records
+microphone audio.
 
 ## Verification
 
@@ -142,7 +157,7 @@ bend core/t_display.bend       # percent-decoded names + SxxExx tags
 bend core/t_browse.bend        # folder-first ordering, search, size/date
 bend core/t_thumbs.bend        # FNV thumbnail keys and fit policy
 bend core/t_telemetry.bend     # bounded telemetry ring
-bend core/t_viz.bend           # synthetic visualizer level
+bend core/t_viz.bend           # pure band-to-bar policy (legacy synthetic fallback)
 ```
 
 Every local test module uses `core/testing.bend` assertions and exits non-zero

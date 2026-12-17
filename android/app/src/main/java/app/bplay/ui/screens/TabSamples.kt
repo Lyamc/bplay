@@ -104,10 +104,12 @@ fun AudioPreview(
         MusicDisplay(
             settings = settings,
             title = current.title,
-            coverUrl = null,
+            coverUrl = current.uri,
+            coverFile = vm.nowPlayingThumbnail(),
             lyrics = lyrics,
             position = { vm.controller.state.value.position },
             compact = compact,
+            playing = !playing.paused,
         )
     } else {
         AudioSample()
@@ -117,6 +119,9 @@ fun AudioPreview(
 private enum class AudioView(val label: String) {
     Visual("Visual"), Spectrogram("Spectrogram"), Meter("Meter"),
 }
+
+// AudioSample below is a style preview used only when nothing is playing.
+// Actual playback uses MusicDisplay / AudioTap (real libmpv audio).
 
 private enum class VisualMode(val label: String) {
     Bars("Bars"), Wave("Wave"), Dots("Dots"),

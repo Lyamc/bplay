@@ -1,6 +1,6 @@
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
 import ./ftp.bend as F
 
 def show_entries(xs: List<&2, N.Entry>) -> IO(Unit):

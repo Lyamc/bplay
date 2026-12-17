@@ -4,13 +4,13 @@
 # HTTP connection is the stream sink; backends are opened per request and
 # torn down when the player stops reading.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./httpd.bend as H
 import ./api.bend as A
 import ./store.bend as S
-import ../../../networking/bnet/bnet_smb/net.bend as N
-import ../../../networking/bnet/bnet_smb/smb.bend as B
-import ../../../networking/bnet/bnet_smb/smb1.bend as S1
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/smb.bend as B
+import ../vendor/networking/bnet/bnet_smb/smb1.bend as S1
 import ./ftp.bend as F
 import ./dav.bend as D
 import ./parallel.bend as P

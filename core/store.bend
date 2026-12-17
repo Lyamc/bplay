@@ -2,9 +2,9 @@
 # with a per-install key from bplay.key; legacy plaintext share records are
 # transparently accepted and rewritten encrypted on the next save.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./db.bend as D
-import ../../../databases/bdb/bdb_engine/Json.bend as J
+import ../vendor/databases/bdb/bdb_engine/Json.bend as J
 
 type Share is Data:
   S{id: String, name: String, scheme: String, host: String, share: String, path: String, user: String, pass: String, domain: String, host_name: String}

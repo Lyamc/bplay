@@ -2,8 +2,8 @@
 # extension filenames across UTF-16LE (SMB2 wire), URI encoding/decoding,
 # safe_join, entry creation, and display names.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
-import ../../../networking/bnet/bnet_smb/net.bend as N
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/net.bend as N
 import ./display.bend as D
 import ./testing.bend as T
 

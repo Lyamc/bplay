@@ -3,7 +3,7 @@
 # a no-op on later launches. The old files are left in place, so the data remains
 # recoverable even after the WAL takes over.
 import Base
-import ../../../networking/bnet/bnet_smb/util.bend as U
+import ../vendor/networking/bnet/bnet_smb/util.bend as U
 import ./store.bend as S
 
 def legacy(data: String, name: String) -> String:
