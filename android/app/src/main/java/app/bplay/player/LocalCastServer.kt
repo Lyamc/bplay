@@ -10,6 +10,7 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -17,10 +18,11 @@ import java.nio.channels.FileChannel
 import java.util.UUID
 
 /**
- * Tiny temporary LAN HTTP server used only to hand a local file/content URI to
- * a DLNA/UPnP renderer that cannot read app-private files. It binds an
- * ephemeral port and serves a random, unguessable path; credentials never
- * appear in the URL. Stopped as soon as casting stops or the app closes it.
+ * Tiny temporary LAN HTTP server used only to hand local files/content or a
+ * native stream token (`bpsmb://`, `bpftp://`, `bpdav://`) to a DLNA/UPnP
+ * renderer. It binds an ephemeral port and serves a random, unguessable path;
+ * credentials never appear in the URL. Stopped when casting stops or the app
+ * closes it.
  */
 class LocalCastServer(private val context: Context) {
 
@@ -30,13 +32,21 @@ class LocalCastServer(private val context: Context) {
     private var token: String = ""
     @Volatile
     private var sourceUri: String = ""
+    @Volatile
+    private var sourceName: String = ""
 
-    /** Start serving [uri] and return the URL a renderer can fetch, or null. */
-    fun start(uri: String): String? {
+    /** Start serving [uri] and return the URL a renderer can fetch, or null.
+     *  [bindHost] defaults to the device's LAN IPv4; pass 127.0.0.1 for an
+     *  in-process metadata reader that should not expose the port on the LAN. */
+    fun start(uri: String, name: String? = null, bindHost: String? = null): String? {
         stop()
-        val ip = localIpv4() ?: return null
+        val ip = bindHost ?: localIpv4() ?: return null
         val socket = try {
-            ServerSocket(0)
+            if (bindHost != null) {
+                ServerSocket(0, 16, InetAddress.getByName(bindHost))
+            } else {
+                ServerSocket(0)
+            }
         } catch (_: IOException) {
             return null
         }
@@ -44,8 +54,8 @@ class LocalCastServer(private val context: Context) {
         server = socket
         token = newToken
         sourceUri = uri
-        val name = displayName(uri).ifBlank { "media" }
-        val encoded = Uri.encode(name)
+        sourceName = name?.takeIf { it.isNotBlank() } ?: displayName(uri).ifBlank { "media" }
+        val encoded = Uri.encode(sourceName)
         val port = socket.localPort
         val url = "http://$ip:$port/cast/$newToken/$encoded"
         worker = Thread({ acceptLoop(socket, newToken) }, "bplay-cast-server").apply {
@@ -60,6 +70,7 @@ class LocalCastServer(private val context: Context) {
         server = null
         token = ""
         sourceUri = ""
+        sourceName = ""
         runCatching { s?.close() }
         worker = null
     }
@@ -94,8 +105,8 @@ class LocalCastServer(private val context: Context) {
             }
         }
         val requestPath = if (target.startsWith("http://") || target.startsWith("https://")) {
-            val authority = target.indexOf("//").let { target.indexOf('/', it + 2) }
-            if (authority >= 0) target.substring(authority) else "/"
+            val slash = target.indexOf("//").let { target.indexOf('/', it + 2) }
+            if (slash >= 0) target.substring(slash) else "/"
         } else target
         val prefix = "/cast/$activeToken/"
         if (!requestPath.startsWith(prefix) || sourceUri.isEmpty()) {
@@ -132,7 +143,7 @@ class LocalCastServer(private val context: Context) {
             val out = client.getOutputStream()
             val headers = StringBuilder()
             headers.append("HTTP/1.1 $status ${if (status == 206) "Partial Content" else "OK"}\r\n")
-            headers.append("Content-Type: ${mimeType(displayName(sourceUri))}\r\n")
+            headers.append("Content-Type: ${mimeType(sourceName)}\r\n")
             headers.append("Accept-Ranges: bytes\r\n")
             if (status == 206) {
                 headers.append("Content-Range: bytes $start-$end/$size\r\n")
@@ -145,12 +156,12 @@ class LocalCastServer(private val context: Context) {
                 out.flush()
                 return
             }
-            src.channel.position(start)
+            src.seek(start)
             var remaining = if (size >= 0) length else -1L
             val buf = ByteArray(64 * 1024)
             while (remaining != 0L) {
                 val want = if (remaining < 0) buf.size else minOf(buf.size.toLong(), remaining).toInt()
-                val n = src.channel.read(java.nio.ByteBuffer.wrap(buf, 0, want))
+                val n = src.read(buf, 0, want)
                 if (n <= 0) break
                 out.write(buf, 0, n)
                 if (remaining > 0) remaining -= n
@@ -160,42 +171,78 @@ class LocalCastServer(private val context: Context) {
     }
 
     private class Source(
-        val channel: FileChannel,
         val size: Long,
-        private val pfd: ParcelFileDescriptor? = null,
-        private val stream: FileInputStream? = null,
+        private val seekFn: (Long) -> Unit,
+        private val readFn: (ByteArray, Int, Int) -> Int,
+        private val closeFn: () -> Unit,
     ) : AutoCloseable {
-        override fun close() {
-            runCatching { channel.close() }
-            runCatching { stream?.close() }
-            runCatching { pfd?.close() }
-        }
+        fun seek(pos: Long) = seekFn(pos)
+        fun read(buf: ByteArray, off: Int, len: Int): Int = readFn(buf, off, len)
+        override fun close() = closeFn()
     }
 
     private fun openSource(): Source? = try {
         val uri = sourceUri
-        if (uri.startsWith("content://")) {
-            val parsed = Uri.parse(uri)
-            val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
-            val afd = runCatching {
-                context.contentResolver.openAssetFileDescriptor(parsed, "r")
-            }.getOrNull()
-            val length = when {
-                pfd != null && pfd.statSize >= 0 -> pfd.statSize
-                afd != null && afd.length >= 0 -> afd.length
-                else -> -1L
+        when {
+            uri.startsWith("bpsmb://") || uri.startsWith("bpftp://") || uri.startsWith("bpdav://") -> {
+                val handle = NativeSmbStream.openStream(uri)
+                if (handle == 0L) null else {
+                    val size = NativeSmbStream.streamSize(handle)
+                    Source(
+                        size = size,
+                        seekFn = { pos -> NativeSmbStream.streamSeek(handle, pos) },
+                        readFn = { buf, off, len -> NativeSmbStream.streamRead(handle, buf, off, len) },
+                        closeFn = { NativeSmbStream.streamClose(handle) },
+                    )
+                }
             }
-            runCatching { afd?.close() }
-            if (pfd == null) null else {
-                val stream = FileInputStream(pfd.fileDescriptor)
-                Source(stream.channel, length, pfd, stream)
+            uri.startsWith("content://") -> {
+                val parsed = Uri.parse(uri)
+                val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
+                val afd = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(parsed, "r")
+                }.getOrNull()
+                val length = when {
+                    pfd != null && pfd.statSize >= 0 -> pfd.statSize
+                    afd != null && afd.length >= 0 -> afd.length
+                    else -> -1L
+                }
+                runCatching { afd?.close() }
+                if (pfd == null) null else {
+                    val stream = FileInputStream(pfd.fileDescriptor)
+                    val channel = stream.channel
+                    Source(
+                        size = length,
+                        seekFn = { pos -> channel.position(pos) },
+                        readFn = { buf, off, len ->
+                            channel.read(java.nio.ByteBuffer.wrap(buf, off, len))
+                        },
+                        closeFn = {
+                            runCatching { channel.close() }
+                            runCatching { stream.close() }
+                            runCatching { pfd.close() }
+                        },
+                    )
+                }
             }
-        } else {
-            val path = if (uri.startsWith("file://")) Uri.parse(uri).path.orEmpty() else uri
-            val file = File(path)
-            if (!file.isFile) null else {
-                val stream = FileInputStream(file)
-                Source(stream.channel, file.length(), null, stream)
+            else -> {
+                val path = if (uri.startsWith("file://")) Uri.parse(uri).path.orEmpty() else uri
+                val file = File(path)
+                if (!file.isFile) null else {
+                    val stream = FileInputStream(file)
+                    val channel = stream.channel
+                    Source(
+                        size = file.length(),
+                        seekFn = { pos -> channel.position(pos) },
+                        readFn = { buf, off, len ->
+                            channel.read(java.nio.ByteBuffer.wrap(buf, off, len))
+                        },
+                        closeFn = {
+                            runCatching { channel.close() }
+                            runCatching { stream.close() }
+                        },
+                    )
+                }
             }
         }
     } catch (_: Exception) {
@@ -204,18 +251,21 @@ class LocalCastServer(private val context: Context) {
 
     private fun displayName(uri: String): String = when {
         uri.startsWith("content://") -> runCatching {
-            context.contentResolver.query(Uri.parse(uri), arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            context.contentResolver.query(
+                Uri.parse(uri),
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null,
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull().orEmpty().ifBlank { uri.substringAfterLast('/') }
         else -> Uri.parse(uri).lastPathSegment ?: uri.substringAfterLast('/')
     }
 
     private fun parseRange(header: String?, size: Long): Pair<Long, Long>? {
         if (header.isNullOrBlank()) return null
-        if (!header.startsWith("bytes=", ignoreCase = true)) return null
+        if (!header.startsWith("bytes=", ignoreCase = true)) return INVALID_RANGE
         val spec = header.substring(6).substringBefore(',').trim()
         val dash = spec.indexOf('-')
-        if (dash < 0) return null
+        if (dash < 0) return INVALID_RANGE
         val a = spec.substring(0, dash).trim()
         val b = spec.substring(dash + 1).trim()
         if (size <= 0) return null

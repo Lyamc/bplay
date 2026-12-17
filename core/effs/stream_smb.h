@@ -25,6 +25,11 @@ struct mpv_handle;
 /* Register `bpsmb` with libmpv. Returns 0 on success, mpv error otherwise. */
 int bpsmb_stream_register(struct mpv_handle *mpv);
 
+/* Open a bpsmb:// URI through the normal stream pipeline and return its
+ * callbacks. Used by JNI range readers/casting without a libmpv handle. */
+struct mpv_stream_cb_info;
+int bpsmb_open_info(const char *uri, struct mpv_stream_cb_info *info);
+
 /* Register an opaque stream target. `token` is caller-chosen and unique.
  * Returns 0 on success, -EINVAL/-ENOMEM on failure. */
 int bpsmb_token_add(const char *token, const char *host, const char *share,

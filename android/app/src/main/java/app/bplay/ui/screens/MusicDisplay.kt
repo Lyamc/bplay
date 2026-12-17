@@ -388,7 +388,7 @@ private fun CoverArt(url: String?, file: File?, modifier: Modifier) {
     var bitmap by remember(key) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(key, url, file?.absolutePath) {
         val fromUrl = if (!url.isNullOrBlank() && isRetrievableUrl(url)) {
-            ThumbnailCache.loadCover(context, key, url)
+            loadCoverFromUrl(context, key, url)
         } else null
         bitmap = fromUrl ?: file?.takeIf { it.isFile }?.let { ThumbnailCache.loadFile(key, it) }
     }
@@ -418,7 +418,53 @@ private fun CoverArt(url: String?, file: File?, modifier: Modifier) {
 private fun isRetrievableUrl(url: String): Boolean =
     url.startsWith("content://") || url.startsWith("file://") ||
         url.startsWith("http://") || url.startsWith("https://") ||
+        url.startsWith("smb://") || url.startsWith("smbs://") ||
+        url.startsWith("ftp://") || url.startsWith("ftps://") ||
         (!url.contains("://") && url.isNotBlank())
+
+/** Load cover art for local/content URLs directly; for LAN share URLs bridge
+ *  the native stream token through a temporary loopback-only HTTP server so
+ *  MediaMetadataRetriever can read the embedded picture without downloading
+ *  the whole media file. */
+private suspend fun loadCoverFromUrl(
+    context: android.content.Context,
+    key: String,
+    url: String,
+): ImageBitmap? {
+    if (url.startsWith("content://") || url.startsWith("file://") ||
+        !url.contains("://")
+    ) {
+        return ThumbnailCache.loadCover(context, key, url)
+    }
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+        ThumbnailCache.loadCover(context, key, url)?.let { return it }
+        // Direct HTTP failed (e.g. authenticated WebDAV): retry through the
+        // native token bridge with a distinct cache key.
+        return loadCoverViaBridge(context, "$key#bridge", url)
+    }
+    return loadCoverViaBridge(context, key, url)
+}
+
+private suspend fun loadCoverViaBridge(
+    context: android.content.Context,
+    key: String,
+    url: String,
+): ImageBitmap? {
+    if (!app.bplay.data.BendApi.isReady()) return null
+    val streamUrl = runCatching {
+        app.bplay.player.PlayerHolder.resolveNativeStreamUrl(url, replaceActive = false)
+    }.getOrNull() ?: return null
+    val token = streamUrl.substringAfter("://", "")
+    val name = android.net.Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: "cover"
+    val server = app.bplay.player.LocalCastServer(context)
+    return try {
+        val localUrl = server.start(streamUrl, name, bindHost = "127.0.0.1") ?: return null
+        ThumbnailCache.loadCover(context, key, localUrl)
+    } finally {
+        server.stop()
+        if (token.isNotBlank()) app.bplay.player.PlayerHolder.releaseToken(token)
+    }
+}
 
 @Composable
 private fun MusicBars(bands: FloatArray) {

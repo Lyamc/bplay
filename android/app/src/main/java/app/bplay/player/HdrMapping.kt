@@ -5,7 +5,6 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Display
 import app.bplay.data.Settings
-import dev.jdtech.mpv.MPVLib
 import java.util.Locale
 
 /**
@@ -57,15 +56,6 @@ object HdrMapping {
         val peak = screenPeakNits(context).toInt()
         val kind = if (names.isEmpty()) "HDR" else names.joinToString(", ")
         return "This screen reports HDR ($kind), peak $peak nits."
-    }
-
-    fun apply(lib: MPVLib, context: Context, s: Settings, videoHdr: Boolean) {
-        applyCommon(
-            context, s, videoHdr,
-            { n, v -> lib.setOptionString(n, v) },
-            { n, v -> lib.setPropertyString(n, v) },
-            { n, v -> lib.setPropertyDouble(n, v) },
-        )
     }
 
     fun apply(lib: MpvNative, context: Context, s: Settings, videoHdr: Boolean) {

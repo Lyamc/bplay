@@ -290,3 +290,9 @@ int bpftp_stream_register(struct mpv_handle *mpv) {
     FLOG("mpv_stream_cb_add_ro(bpftp) -> %d", rc);
     return rc;
 }
+
+int bpftp_open_info(const char *uri, mpv_stream_cb_info *info) {
+    if (!uri || !info) return MPV_ERROR_INVALID_PARAMETER;
+    memset(info, 0, sizeof(*info));
+    return ftp_open(NULL, (char *)uri, info);
+}

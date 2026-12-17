@@ -10,6 +10,9 @@ struct mpv_handle;
 /* Register `bpftp://<token>` with libmpv. Tokens are added with bptok_add(). */
 int bpftp_stream_register(struct mpv_handle *mpv);
 
+struct mpv_stream_cb_info;
+int bpftp_open_info(const char *uri, struct mpv_stream_cb_info *info);
+
 #ifdef __cplusplus
 }
 #endif

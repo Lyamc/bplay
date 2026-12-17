@@ -184,10 +184,13 @@ written to a cache file and then copied into the SAF destination URI. The
 bundled libavcodec is decoder-only (`--disable-muxers --disable-encoders
 --disable-filters`), so mpv encoding/crop is not used.
 
-`LocalCastServer` exposes local file/content media through an ephemeral,
-random-path LAN HTTP server with Range support for DLNA/UPnP renderers; direct
-unauthenticated HTTP(S) items are passed straight to the renderer. Selected
-renderer UDN is persisted in settings.
+`LocalCastServer` exposes local file/content media and opaque native stream
+tokens (`bpsmb://`/`bpftp://`/`bpdav://`) through an ephemeral, random-path HTTP
+server with Range support. `NativeSmbStream.openStream/read/seek/size/close`
+reuse the existing stream callback implementations without an mpv handle; the
+same loopback-only server path lets cover art read embedded pictures from LAN
+share audio. Direct unauthenticated HTTP(S) cast items are passed straight to
+the renderer. Selected renderer UDN is persisted in settings.
 
 ## UI shells
 

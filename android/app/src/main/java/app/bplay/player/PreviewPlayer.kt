@@ -5,7 +5,6 @@ import android.os.Process
 import android.os.SystemClock
 import android.view.Surface
 import app.bplay.data.Settings
-import dev.jdtech.mpv.MPVLib
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,8 +33,8 @@ data class PreviewSource(val url: String, val start: Double, val end: Double)
  * scaler/interpolation/shader settings as the real player, so the preview is
  * an honest sample of the current configuration.
  */
-class PreviewPlayer(private val context: Context) : MPVLib.LogObserver {
-    private var mpv: MPVLib? = null
+class PreviewPlayer(private val context: Context) : MpvNative.LogObserver {
+    private var mpv: MpvNative? = null
     private var surface: Surface? = null
     private var settings: Settings = Settings()
     private var statsJob: Job? = null
@@ -94,8 +93,7 @@ class PreviewPlayer(private val context: Context) : MPVLib.LogObserver {
         val surf = surface ?: return
         stopMpv()
         try {
-            val lib = MPVLib.create(context)
-                ?: throw IllegalStateException("mpv could not be created")
+            val lib = MpvNative.create(context)
             lib.setOptionString("profile", "fast")
             lib.setOptionString("vo", "gpu")
             lib.setOptionString("gpu-context", "android")
@@ -127,7 +125,7 @@ class PreviewPlayer(private val context: Context) : MPVLib.LogObserver {
         }
     }
 
-    private fun applySettings(lib: MPVLib, s: Settings) {
+    private fun applySettings(lib: MpvNative, s: Settings) {
         _stats.value = _stats.value.copy(error = null)
         runCatching { lib.setPropertyString("scale", s.upscaler) }
         runCatching { lib.setPropertyString("cscale", s.chromaUpscaler) }

@@ -316,9 +316,9 @@ internal fun NetworkTab(vm: AppViewModel, s: Settings, core: CoreUiState,
                 { v -> vm.prefs.update { it.copy(castEnabled = v) } })
             Text(
                 "When enabled, a Cast button appears on the player and home screen. " +
-                    "Direct HTTP(S) URLs and local files/content are supported; local media " +
-                    "is exposed to the renderer over a temporary LAN URL. SMB/FTP/authenticated " +
-                    "shares are not cast yet.",
+                    "Direct HTTP(S) URLs are sent to the renderer; local files/content and " +
+                    "SMB/FTP/authenticated WebDAV streams are bridged through a temporary " +
+                    "LAN HTTP URL using the native stream tokens.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

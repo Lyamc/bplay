@@ -180,8 +180,9 @@ application sandbox.
   (`core/db.bend` + `BendPrefs`/`bend_store.c`). Legacy TSV and SharedPreferences
   are imported once and left in place as recovery files. Legacy plaintext
   share rows are accepted and rewritten encrypted on the next save.
-- `PreviewPlayer` still uses the MPVLib AAR; the main player uses the direct
-  `MpvNative`/`mpv_host.c` host.
+- Both the main player and `PreviewPlayer` use the direct `MpvNative` C host;
+  the Gradle `dev.jdtech.mpv:libmpv` AAR supplies the prebuilt libmpv/libav
+  native binaries only (no Java MPVLib API is used).
 - Export uses Android `MediaExtractor`/`MediaMuxer` to copy audio/video tracks
   with optional keyframe-accurate trim; the bundled libmpv's libavcodec is
   built with `--disable-muxers --disable-encoders --disable-filters`, so
@@ -190,10 +191,12 @@ application sandbox.
   headphone spatialization) use Android's `AudioEffect` framework on mpv's
   AudioTrack session rather than libavfilter. Sound output still takes effect
   only after the device's effect engine attaches to the playback session.
-- Cover art reads embedded artwork for local/content and direct HTTP(S) audio; network-share audio falls back to a captured thumbnail/icon.
-- Casting supports direct unauthenticated HTTP(S) URLs and local files/content
-  through a temporary LAN HTTP server; SMB/FTP/authenticated shares are not
-  bridged to DLNA renderers yet.
+- Cover art reads embedded artwork for local/content, direct HTTP(S), and
+  SMB/FTP/WebDAV audio (network shares are bridged through an opaque native
+  token and a temporary loopback HTTP URL).
+- Casting supports direct unauthenticated HTTP(S) URLs, local files/content,
+  and SMB/FTP/authenticated WebDAV through the native stream tokens and a
+  temporary LAN HTTP server.
 - Native SMB playback is SMB2/SMB3 only; the SMB1 fallback remains available
   only in the legacy `core/main.bend` desktop server.
 - HTTPS WebDAV uses Android's platform TLS through `TlsBridge`; a desktop host

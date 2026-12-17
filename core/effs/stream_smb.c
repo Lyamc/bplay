@@ -876,3 +876,9 @@ int bpsmb_stream_register(struct mpv_handle *mpv) {
     SLOG("mpv_stream_cb_add_ro(bpsmb) -> %d", rc);
     return rc;
 }
+
+int bpsmb_open_info(const char *uri, mpv_stream_cb_info *info) {
+    if (!uri || !info) return MPV_ERROR_INVALID_PARAMETER;
+    memset(info, 0, sizeof(*info));
+    return bpsmb_open(NULL, (char *)uri, info);
+}

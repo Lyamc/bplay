@@ -53,4 +53,12 @@ object NativeSmbStream {
         pass: String,
         tls: Boolean,
     ): Int
+
+    /** Open a native stream token URI (`bpsmb://`, `bpftp://`, `bpdav://`)
+     *  without a libmpv handle. Returns 0 on failure; used by casting. */
+    external fun openStream(uri: String): Long
+    external fun streamSize(handle: Long): Long
+    external fun streamSeek(handle: Long, offset: Long): Long
+    external fun streamRead(handle: Long, dst: ByteArray, offset: Int, length: Int): Int
+    external fun streamClose(handle: Long)
 }

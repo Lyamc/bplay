@@ -12,6 +12,9 @@ struct mpv_handle;
  * defines BPLAY_HAVE_TLS, stream_dav.c uses the bp_tls_* hooks below. */
 int bpdav_stream_register(struct mpv_handle *mpv);
 
+struct mpv_stream_cb_info;
+int bpdav_open_info(const char *uri, struct mpv_stream_cb_info *info);
+
 #ifdef __cplusplus
 }
 #endif

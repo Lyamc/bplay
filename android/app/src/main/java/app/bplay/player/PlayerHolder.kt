@@ -151,6 +151,21 @@ object PlayerHolder {
         }
     }
 
+    /** Drop one ephemeral token (cover-art reader/cast bridge) without
+     *  touching the active playback stream. */
+    fun releaseToken(token: String) {
+        if (token.isBlank()) return
+        synchronized(tokenLock) {
+            var found = false
+            if (activeToken == token) {
+                activeToken = null
+                found = true
+            }
+            if (subtitleTokens.remove(token)) found = true
+            if (found) runCatching { NativeSmbStream.revokeToken(token) }
+        }
+    }
+
     private fun revokeTokensLocked() {
         activeToken?.let { runCatching { NativeSmbStream.revokeToken(it) } }
         activeToken = null

@@ -127,6 +127,19 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     val libraryMetadata = LibraryMetadata()
     val castController = CastController()
     private val castServer = LocalCastServer(context)
+    private var castStreamToken: String? = null
+
+    private fun clearCastStreamToken() {
+        castStreamToken?.let { token -> PlayerHolder.releaseToken(token) }
+        castStreamToken = null
+    }
+
+    private fun castDisplayName(item: MediaItem): String {
+        val title = DisplayNames.humanize(item.title)
+        if ('.' in title && title.substringAfterLast('.').length in 1..5) return title
+        val ext = item.uri.substringAfterLast('.', "")
+        return if (ext.length in 1..5 && ext.none { it == '/' }) "$title.$ext" else title
+    }
     val prefs = AppPrefs(context)
     val profileStore = ProfileStore(context)
     val backup: BackupManager by lazy { BackupManager(prefs, profileStore) }
@@ -1184,21 +1197,23 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         }
         viewModelScope.launch {
             castServer.stop()
+            clearCastStreamToken()
             castController.selected.value?.let { device ->
                 prefs.update { it.copy(castDeviceUdn = device.udn) }
             }
+            val name = castDisplayName(item)
             val uri = if (!item.viaCore) {
                 if (item.uri.startsWith("content://") || item.uri.startsWith("file://") ||
                     item.uri.startsWith("/")
                 ) {
                     // Local files are app-private or behind SAF; serve them over
                     // a temporary LAN URL for the renderer.
-                    castServer.start(item.uri)
+                    castServer.start(item.uri, name)
                 } else {
                     item.uri
                 }
             } else {
-                runCatching {
+                val direct = runCatching {
                     val info = BendApi.smbInfo(item.uri)
                     if ((info.scheme == "http" || info.scheme == "https") &&
                         info.user.isBlank() && info.pass.isBlank()
@@ -1206,16 +1221,33 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                         "${info.scheme}://${info.host}${PlayerHolder.nativePath(info)}"
                     } else null
                 }.getOrNull()
+                if (direct != null) {
+                    direct
+                } else {
+                    // SMB/FTP/authenticated WebDAV: resolve to an opaque native
+                    // token and bridge it through the temporary LAN server.
+                    val streamUrl = resolveNativeStreamUrl(item.uri, replaceActive = false)
+                    if (streamUrl == null) null else {
+                        val token = streamUrl.substringAfter("://", "")
+                        val bridged = castServer.start(streamUrl, name)
+                        if (bridged != null && token.isNotBlank()) castStreamToken = token
+                        bridged
+                    }
+                }
             }
             if (uri == null) {
                 castServer.stop()
-                message("Casting supports direct HTTP(S) URLs and local files")
+                clearCastStreamToken()
+                message("Casting requires a local network address or direct HTTP(S) URL")
                 return@launch
             }
             // Avoid two copies of the same video playing at once.
             if (controller.state.value.playing) controller.setPaused(true)
             castController.play(uri, item.title)
-            if (!castController.casting.value) castServer.stop()
+            if (!castController.casting.value) {
+                castServer.stop()
+                clearCastStreamToken()
+            }
         }
     }
 
@@ -1229,6 +1261,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     fun castStop() {
         castServer.stop()
+        clearCastStreamToken()
         viewModelScope.launch { castController.stop() }
     }
 
@@ -2361,6 +2394,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     /** Fully stop playback when the app is being closed/dismissed. */
     fun closePlayback() {
         castServer.stop()
+        clearCastStreamToken()
         savedState["restore"] = false
         saveProgress()
         revokeSmbToken()
@@ -2571,6 +2605,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     override fun onCleared() {
         super.onCleared()
         castServer.stop()
+        clearCastStreamToken()
         PlayerHolder.unregisterShell("compose")
         PlayerHolder.sessionActive = false
         if (!PlayerHolder.hasActiveUi) {
