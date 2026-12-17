@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep obsidian-slate base gradient (full bleed for all adaptive masks) -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF0E1622" />
+                <item android:offset="0.52" android:color="#FF0B111A" />
+                <item android:offset="1.0" android:color="#FF070A10" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Upper-left ambient teal SDF bloom -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="30"
+                android:centerY="26"
+                android:gradientRadius="62"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#3835E0C8" />
+                <item android:offset="0.55" android:color="#1435E0C8" />
+                <item android:offset="1.0" android:color="#0035E0C8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower-right ambient violet depth bloom -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="84"
+                android:centerY="84"
+                android:gradientRadius="56"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#30B49BFF" />
+                <item android:offset="0.6" android:color="#10B49BFF" />
+                <item android:offset="1.0" android:color="#00B49BFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle recessed glass well inside the launcher safe zone -->
+    <path
+        android:pathData="M34,17 L74,17 A17,17 0 0 1 91,34 L91,74 A17,17 0 0 1 74,91 L34,91 A17,17 0 0 1 17,74 L17,34 A17,17 0 0 1 34,17 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#2235E0C8">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="17"
+                android:startY="17"
+                android:endX="91"
+                android:endY="91"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF162130" />
+                <item android:offset="1.0" android:color="#FF0D141E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

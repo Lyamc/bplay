@@ -1,0 +1,193 @@
+# BPlay architecture
+
+BPlay is a LAN media player with a Bend-first core and a thin Android shell.
+The engine runs in-process inside the app; playback never goes through a child
+process or loopback HTTP for in-app calls.
+
+## Layers
+
+```
++---------------------------------------------------------------------+
+| Thin platform shell (Android Kotlin/Compose, Desktop C host)        |
+|  - Surface / ANativeWindow, SAF FD acquisition, lifecycle           |
+|  - renders coalesced UiSnapshot (<= 60 Hz)                          |
++---------------------------------+-----------------------------------+
+                                  | in-process C ABI / JNI
+                                  v
++---------------------------------------------------------------------+
+| bplay engine (Bend + C effects)                                     |
+|  storage (bdb) - policy modules - network browse - telemetry - viz  |
++---------------------------------+-----------------------------------+
+                                  | Bend C effects (core/effs/)
+                                  v
++---------------------------------------------------------------------+
+| Portable native effects (C11, no Android framework types)           |
+|  stream_smb.c   async pipelined SMB2, cancel_fn, session pool       |
+|  stream_fd.c    bpfd:// over pread64/fstat64                        |
+|  stream_ftp.c   seekable bpftp:// (64-bit REST, PASV/data poll)     |
+|  stream_dav.c   seekable bpdav:// (HTTP Range, keep-alive)          |
+|  mpv_host.c     direct libmpv C API, event thread, screenshot-raw   |
+|  mpv_jni.c      MpvNative JNI (no MPVLib, no reflection)            |
+|  tls_jni.c      Android platform TLS for HTTPS WebDAV               |
+|  host_abi.c     bplay_init/dispatch/attach_window/open_fd/shutdown  |
+|  io_buf.c       native byte buffer for bulk transfer                |
+|  net_sys.c      getaddrinfo/TCP/UDP/multicast helpers               |
++---------------------------------------------------------------------+
+```
+
+## Pure Bend modules
+
+The rules and state machines live in total, `@unsafe`-free Bend modules under
+`core/`:
+
+| Module | Responsibility |
+| --- | --- |
+| `domain.bend` | key/value storage model |
+| `uri.bend`, `display.bend` | media classification, safe path joins, display names, episode tags |
+| `browse.bend` | folder-first sorting, filtering, search |
+| `library.bend` | network connection coalescing for mixed local/network libraries |
+| `queue.bend` | playback queue and end-of-item actions |
+| `subs.bend`, `lrc.bend` | subtitle ranking and timed lyrics parsing |
+| `cruise.bend` | adaptive cache pacing |
+| `metadata.bend` | SSRF-safe outbound URL policy |
+| `thumbs.bend` | deterministic thumbnail keys and fit policy |
+| `telemetry.bend` | bounded telemetry sample ring |
+| `viz.bend` | visualizer level computation |
+| `discovery.bend` | LAN host merge/sort |
+| `backup.bend` | store export/import |
+| `db.bend`, `store.bend`, `migrate.bend` | unified `bplay.wal` storage and one-time legacy import |
+| `engine_cmd.bend` | storage, policy and display engine commands |
+| `engine_browse.bend` | SMB/FTP/WebDAV browse, subtitles, share tests |
+| `engine_loop.bend` | cooperative in-process command loop |
+
+### Engine commands
+
+The Android shell sends tab-separated commands to the in-process Bend engine
+and receives JSON responses. UI-side rules are exposed as policy commands:
+
+| Command | Module |
+| --- | --- |
+| `display.name\t<urlencoded>` | `core/display.bend` |
+| `browse.order\t<mode>\t<query>\t...` | `core/browse.bend` |
+| `thumb.names\t<uri>\t<title>` | `core/thumbs.bend` |
+| `telemetry.push/read/clear` | `core/telemetry.bend` |
+| `viz.pulse\t<tick>` | `core/viz.bend` |
+| `discover` | `core/discovery.bend` |
+
+## Engine ABI and command loop
+
+`core/effs/bplay_engine.h` defines the in-process boundary:
+
+```c
+int bplay_init(const char *data_dir, const char *cache_dir, const BplayCallbacks *cb);
+int bplay_dispatch(const char *cmd_json);
+int bplay_attach_window(void *native_window, int w, int h);
+int bplay_open_fd(int fd, const char *display_name, const char *kind);
+int bplay_token_smb(...); int bplay_token_ftp(...); int bplay_token_dav(...);
+void bplay_shutdown(void);
+char *bplay_call(const char *cmd, int timeout_ms);
+```
+
+MPV/snapshot commands execute on the engine thread; `on_snapshot` receives one
+coalesced JSON snapshot at most every 16 ms and only when state changes.
+
+The Bend command loop (`core/effs/engine_ipc.c` + `core/engine_loop.bend`)
+tags every request with a 64-bit id and matches replies by id. A timed-out
+caller is removed from the queue or cancelled so a late reply is discarded
+instead of going to another caller. `Engine.next` is cooperative: it parks the
+loop fiber on a host wake pipe while waiting for commands, which lets the IO
+scheduler run spawned network fibers. Network commands (`browse`, `subtitles`,
+`smbinfo`, `shares.test`, `discover`, `probe`, `read.text`) run on spawned
+fibers with a preloaded share list; storage and policy commands stay on the
+loop thread. Storage commands and the Android settings writer take a shared
+cross-writer `flock` on `bplay.wal.lock`.
+
+## Stream protocols
+
+### `bpsmb://<token>`
+
+`core/effs/stream_smb.c` registers an mpv stream callback and resolves an
+opaque token to the share credentials in an in-memory table:
+
+- 2–4 concurrent `smb2_pread_async()` reads at 256 KiB (clamped to the
+  negotiated read size), driven by a `poll()` loop;
+- a completed-chunk ring so sequential reads return without waiting for a new
+  RTT;
+- `cancel_fn` sets a flag and writes a self-pipe; close/seek abandons in-flight
+  work immediately;
+- a failed large read shrinks to 64 KiB, reopens the file and retries the same
+  offset;
+- sessions are pooled by `(host, port, share, user, domain, pass)` with a 60 s
+  idle TTL and reconnect-on-error;
+- URLs contain only the token; credentials are never placed in the URL and are
+  revoked when playback stops.
+
+### `bpfd://<fd>`
+
+`core/effs/stream_fd.c` reads a detached `ParcelFileDescriptor` with `pread64`
+and reports size via `fstat64`. SAF files are never copied into the cache.
+
+### `bpftp://<token>` / `bpdav://<token>`
+
+`stream_ftp.c` keeps one control connection and opens the data socket lazily;
+`REST <uint64>` supports seeks past 4 GiB. `stream_dav.c` keeps an HTTP/1.1
+connection alive, sends 64-bit `Range` requests, handles 206/200 and chunked
+responses, and coalesces seeks until the next read. HTTPS uses the platform
+TLS bridge (`TlsBridge.kt` -> `tls_jni.c`) with the system trust store and
+hostname verification; desktop builds can provide the same `bp_tls_*` API with
+OpenSSL or mbedTLS.
+
+## Persistence
+
+One `bdb` database (`bplay.wal`) holds `shares`, `history`, `playlist`,
+`favourites`, `settings`, `profiles`, `media_prefs`, `thumbs` and `telemetry`.
+The engine and `BendPrefs` (`core/effs/bend_store.c`) share a WAL writer lock
+and reload from disk after another writer changes the file.
+
+Share passwords are encrypted with `bdb_engine/Crypto.bend`
+(ChaCha20-Poly1305) using a per-install random key stored in `bplay.key` in the
+app's private data directory. Legacy plaintext share rows are read
+transparently and rewritten encrypted on the next save.
+
+## UI shells
+
+The Android app is built from one source tree with two Gradle `shell` flavors:
+
+- **Compose** (`compose`, default): `MainActivity` is the launcher and owns the
+  Compose screens, persistent mini player and playback controls.
+- **SDF** (`sdf`): `SdfActivity` is the launcher and renders
+  `app/bplay/sdf/BPlaySdfView.java`; it uses the same engine, `bplay.wal`
+  settings and process-wide player, handing playback to the Compose player via
+  `MainActivity.ACTION_PLAY_URI`.
+
+Both flavors use application id `app.bplay` and `PlayerHolder` keeps one
+libmpv instance across shells.
+
+## Verification
+
+```powershell
+bend PROOF.bend --check-only     # ALL PROOFS CHECK
+bend PROOF.bend                  # runtime law suite
+bend PROOF.bend --verdict        # proven-kernel recheck when bendtt is installed
+.\build.ps1 -Check               # proofs + local tests + Compose debug APK
+.\build.ps1 -Check -Sdf          # proofs + local tests + SDF debug APK
+.\build.ps1 -NativeSmoke         # desktop engine-loop smoke test
+```
+
+Every local test module uses `core/testing.bend` assertions and exits non-zero
+on mismatch. `core/domain.bend`, `core/uri.bend`, `core/telemetry.bend` and
+the other pure policy modules are `@unsafe`-free.
+
+## Security model
+
+- No credentials in playback URLs, UI state, logs or backups; URLs carry an
+  opaque token revoked on stop.
+- Share passwords are encrypted at rest in `bplay.wal`; the key lives in the
+  app-private `files/core/bplay.key` protected by the Android sandbox. Secrets
+  cross the native token table in memory only.
+- Cleartext HTTP remains enabled for LAN WebDAV/DLNA and local media; HTTPS
+  uses system trust anchors only.
+- Path joins reject `..` and backslash traversal (`core/uri.bend`,
+  `core/engine_browse.bend`).
+- Local `file://` streaming stays disabled in the core; SAF files use the
+  detached-fd protocol.
