@@ -54,7 +54,7 @@ fun TabPreview(
         ) {
             VideoPreviewBody(vm, preview, previewStats, liveVideo, onResumeVideo, paused, onTogglePause, loopCurrent, onLoopCurrent)
         }
-        3 -> common("Audio sample", "An animated level meter for the audio output.") {
+        3 -> common("Audio preview", "Live music visualizer and sample styles.") {
             AudioPreview(settings, vm, lyrics)
         }
         4 -> common("Subtitle sample", "Preview how captions look with these settings.") {

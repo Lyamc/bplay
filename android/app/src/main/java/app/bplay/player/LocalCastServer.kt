@@ -1,0 +1,294 @@
+package app.bplay.player
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.channels.FileChannel
+import java.util.UUID
+
+/**
+ * Tiny temporary LAN HTTP server used only to hand a local file/content URI to
+ * a DLNA/UPnP renderer that cannot read app-private files. It binds an
+ * ephemeral port and serves a random, unguessable path; credentials never
+ * appear in the URL. Stopped as soon as casting stops or the app closes it.
+ */
+class LocalCastServer(private val context: Context) {
+
+    private var server: ServerSocket? = null
+    private var worker: Thread? = null
+    @Volatile
+    private var token: String = ""
+    @Volatile
+    private var sourceUri: String = ""
+
+    /** Start serving [uri] and return the URL a renderer can fetch, or null. */
+    fun start(uri: String): String? {
+        stop()
+        val ip = localIpv4() ?: return null
+        val socket = try {
+            ServerSocket(0)
+        } catch (_: IOException) {
+            return null
+        }
+        val newToken = UUID.randomUUID().toString().replace("-", "")
+        server = socket
+        token = newToken
+        sourceUri = uri
+        val name = displayName(uri).ifBlank { "media" }
+        val encoded = Uri.encode(name)
+        val port = socket.localPort
+        val url = "http://$ip:$port/cast/$newToken/$encoded"
+        worker = Thread({ acceptLoop(socket, newToken) }, "bplay-cast-server").apply {
+            isDaemon = true
+            start()
+        }
+        return url
+    }
+
+    fun stop() {
+        val s = server
+        server = null
+        token = ""
+        sourceUri = ""
+        runCatching { s?.close() }
+        worker = null
+    }
+
+    private fun acceptLoop(socket: ServerSocket, activeToken: String) {
+        while (!socket.isClosed) {
+            val client = try {
+                socket.accept()
+            } catch (_: IOException) {
+                break
+            }
+            runCatching { handleClient(client, activeToken) }
+            runCatching { client.close() }
+        }
+    }
+
+    private fun handleClient(client: Socket, activeToken: String) {
+        client.soTimeout = 15_000
+        val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.US_ASCII))
+        val requestLine = reader.readLine() ?: return
+        val parts = requestLine.split(' ')
+        if (parts.size < 2) return
+        val method = parts[0].uppercase()
+        val target = parts[1]
+        var rangeHeader: String? = null
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon > 0 && line.substring(0, colon).trim().equals("Range", ignoreCase = true)) {
+                rangeHeader = line.substring(colon + 1).trim()
+            }
+        }
+        val requestPath = if (target.startsWith("http://") || target.startsWith("https://")) {
+            val authority = target.indexOf("//").let { target.indexOf('/', it + 2) }
+            if (authority >= 0) target.substring(authority) else "/"
+        } else target
+        val prefix = "/cast/$activeToken/"
+        if (!requestPath.startsWith(prefix) || sourceUri.isEmpty()) {
+            respondText(client.getOutputStream(), 404, "Not found")
+            return
+        }
+        if (method != "GET" && method != "HEAD") {
+            respondText(client.getOutputStream(), 405, "Method not allowed")
+            return
+        }
+        val source = openSource() ?: run {
+            respondText(client.getOutputStream(), 404, "Source unavailable")
+            return
+        }
+        source.use { src ->
+            val size = src.size
+            val range = if (size >= 0) parseRange(rangeHeader, size) else null
+            if (range == INVALID_RANGE) {
+                respondText(client.getOutputStream(), 416, "Range not satisfiable")
+                return
+            }
+            val start: Long
+            val end: Long
+            val status: Int
+            if (range != null) {
+                start = range.first
+                end = range.second
+                status = 206
+            } else {
+                start = 0L
+                end = if (size >= 0) size - 1 else -1L
+                status = 200
+            }
+            val out = client.getOutputStream()
+            val headers = StringBuilder()
+            headers.append("HTTP/1.1 $status ${if (status == 206) "Partial Content" else "OK"}\r\n")
+            headers.append("Content-Type: ${mimeType(displayName(sourceUri))}\r\n")
+            headers.append("Accept-Ranges: bytes\r\n")
+            if (status == 206) {
+                headers.append("Content-Range: bytes $start-$end/$size\r\n")
+            }
+            val length = if (end >= start) end - start + 1 else 0L
+            if (size >= 0) headers.append("Content-Length: $length\r\n")
+            headers.append("Connection: close\r\n\r\n")
+            out.write(headers.toString().toByteArray(Charsets.US_ASCII))
+            if (method == "HEAD") {
+                out.flush()
+                return
+            }
+            src.channel.position(start)
+            var remaining = if (size >= 0) length else -1L
+            val buf = ByteArray(64 * 1024)
+            while (remaining != 0L) {
+                val want = if (remaining < 0) buf.size else minOf(buf.size.toLong(), remaining).toInt()
+                val n = src.channel.read(java.nio.ByteBuffer.wrap(buf, 0, want))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                if (remaining > 0) remaining -= n
+            }
+            out.flush()
+        }
+    }
+
+    private class Source(
+        val channel: FileChannel,
+        val size: Long,
+        private val pfd: ParcelFileDescriptor? = null,
+        private val stream: FileInputStream? = null,
+    ) : AutoCloseable {
+        override fun close() {
+            runCatching { channel.close() }
+            runCatching { stream?.close() }
+            runCatching { pfd?.close() }
+        }
+    }
+
+    private fun openSource(): Source? = try {
+        val uri = sourceUri
+        if (uri.startsWith("content://")) {
+            val parsed = Uri.parse(uri)
+            val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
+            val afd = runCatching {
+                context.contentResolver.openAssetFileDescriptor(parsed, "r")
+            }.getOrNull()
+            val length = when {
+                pfd != null && pfd.statSize >= 0 -> pfd.statSize
+                afd != null && afd.length >= 0 -> afd.length
+                else -> -1L
+            }
+            runCatching { afd?.close() }
+            if (pfd == null) null else {
+                val stream = FileInputStream(pfd.fileDescriptor)
+                Source(stream.channel, length, pfd, stream)
+            }
+        } else {
+            val path = if (uri.startsWith("file://")) Uri.parse(uri).path.orEmpty() else uri
+            val file = File(path)
+            if (!file.isFile) null else {
+                val stream = FileInputStream(file)
+                Source(stream.channel, file.length(), null, stream)
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun displayName(uri: String): String = when {
+        uri.startsWith("content://") -> runCatching {
+            context.contentResolver.query(Uri.parse(uri), arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull().orEmpty().ifBlank { uri.substringAfterLast('/') }
+        else -> Uri.parse(uri).lastPathSegment ?: uri.substringAfterLast('/')
+    }
+
+    private fun parseRange(header: String?, size: Long): Pair<Long, Long>? {
+        if (header.isNullOrBlank()) return null
+        if (!header.startsWith("bytes=", ignoreCase = true)) return null
+        val spec = header.substring(6).substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return null
+        val a = spec.substring(0, dash).trim()
+        val b = spec.substring(dash + 1).trim()
+        if (size <= 0) return null
+        return try {
+            if (a.isEmpty()) {
+                val suffix = b.toLong()
+                if (suffix <= 0) return INVALID_RANGE
+                val start = (size - suffix).coerceAtLeast(0)
+                start to size - 1
+            } else {
+                val start = a.toLong()
+                if (start < 0 || start >= size) return INVALID_RANGE
+                val end = if (b.isEmpty()) size - 1 else b.toLong().coerceAtMost(size - 1)
+                if (end < start) return INVALID_RANGE
+                start to end
+            }
+        } catch (_: NumberFormatException) {
+            INVALID_RANGE
+        }
+    }
+
+    private fun respondText(out: OutputStream, status: Int, message: String) {
+        val body = message.toByteArray(Charsets.UTF_8)
+        val reason = when (status) {
+            404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            416 -> "Range Not Satisfiable"
+            else -> "Error"
+        }
+        val head = "HTTP/1.1 $status $reason\r\nContent-Type: text/plain\r\n" +
+            "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun localIpv4(): String? {
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        var fallback: String? = null
+        for (ni in java.util.Collections.list(interfaces)) {
+            if (!ni.isUp || ni.isLoopback) continue
+            for (addr in java.util.Collections.list(ni.inetAddresses)) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                    val host = addr.hostAddress ?: continue
+                    if (addr.isSiteLocalAddress) return host
+                    if (fallback == null) fallback = host
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun mimeType(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "ts" -> "video/mp2t"
+        "mov" -> "video/quicktime"
+        "avi" -> "video/x-msvideo"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "aac" -> "audio/aac"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        "ogg", "oga" -> "audio/ogg"
+        "opus" -> "audio/opus"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        else -> "application/octet-stream"
+    }
+
+    companion object {
+        private val INVALID_RANGE = -1L to -1L
+    }
+}

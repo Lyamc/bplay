@@ -198,9 +198,10 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls
-    LaunchedEffect(controlsVisible, state.paused, locked) {
-        if (controlsVisible && !state.paused && !locked) {
+    // Auto-hide controls (keep them visible when gesture controls are disabled
+    // so taps/swipes in the player do nothing unexpected).
+    LaunchedEffect(controlsVisible, state.paused, locked, settings.gesturePlayerControls) {
+        if (controlsVisible && !state.paused && !locked && settings.gesturePlayerControls) {
             delay(4200)
             controlsVisible = false
         }
@@ -355,7 +356,7 @@ fun PlayerScreen(
         }
 
         // Gesture layer
-        if (!inPip && state.available) {
+        if (!inPip && state.available && settings.gesturePlayerControls) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

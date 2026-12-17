@@ -26,6 +26,9 @@ object BPlayEngine {
 
     fun start(dataDir: String, cacheDir: String): Int = nativeInit(dataDir, cacheDir)
 
+    /** Set an environment flag read by the Bend engine (e.g. protocol policy). */
+    fun setEnv(name: String, value: String) = nativeSetEnv(name, value)
+
     fun dispatch(cmdJson: String): Int = nativeDispatch(cmdJson)
 
     /** Synchronous storage command (`history.list`, `shares.list`, ...). */
@@ -67,6 +70,7 @@ object BPlayEngine {
     }
 
     private external fun nativeInit(dataDir: String, cacheDir: String): Int
+    private external fun nativeSetEnv(name: String, value: String)
     private external fun nativeDispatch(cmdJson: String): Int
     private external fun nativeCall(cmd: String, timeoutMs: Int): String?
     private external fun nativeAttachSurface(surface: Surface): Int

@@ -83,7 +83,7 @@ private fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                 LazyColumn(Modifier.heightIn(max = 260.dp)) {
                     items(devices, key = { it.udn }) { d ->
                         DeviceRow(d, selected = selected?.udn == d.udn,
-                            onClick = { vm.castController.select(d) })
+                            onClick = { vm.selectCastDevice(d) })
                     }
                 }
             }
@@ -97,6 +97,8 @@ private fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         dismissButton = {
             Row {
                 if (casting) {
+                    TextButton(onClick = { vm.castPause() }) { Text("Pause") }
+                    TextButton(onClick = { vm.castResume() }) { Text("Play") }
                     TextButton(onClick = { vm.castStop() }) { Text("Stop") }
                 }
                 TextButton(onClick = onDismiss) { Text("Close") }

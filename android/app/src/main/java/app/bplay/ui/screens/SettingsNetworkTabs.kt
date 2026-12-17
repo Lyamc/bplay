@@ -290,20 +290,17 @@ internal fun NetworkTab(vm: AppViewModel, s: Settings, core: CoreUiState,
         }
     }
 
-    SectionLabel("LEGACY SMB PROTOCOLS")
+    SectionLabel("SMB AUTHENTICATION")
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(14.dp)) {
-            SwitchRow("Allow SMB1 fallback",
-                "Try the legacy SMB1 protocol when SMB2 fails. Insecure; off by default.",
-                s.allowSmb1,
-                { v -> vm.prefs.update { it.copy(allowSmb1 = v) } })
-            Spacer(Modifier.height(6.dp))
             SwitchRow("Allow NTLMv1 fallback",
-                "Retry authentication with NTLMv1 if NTLMv2 is rejected. Insecure; off by default.",
+                "Retry SMB2 authentication with NTLMv1 if NTLMv2 is rejected. Insecure; off by default.",
                 s.allowNtlmv1,
                 { v -> vm.prefs.update { it.copy(allowNtlmv1 = v) } })
             Text(
-                "Changes apply when the core restarts. Enable only for legacy servers that require them.",
+                "SMB1 servers are not supported by the native SMB2/SMB3 stream client. " +
+                    "NTLMv1 changes apply when the core restarts and should only be enabled " +
+                    "for legacy servers that require it.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -318,8 +315,10 @@ internal fun NetworkTab(vm: AppViewModel, s: Settings, core: CoreUiState,
                 s.castEnabled,
                 { v -> vm.prefs.update { it.copy(castEnabled = v) } })
             Text(
-                "When enabled, a Cast button appears on the home and player screens. " +
-                    "The core serves streams on your local network so a TV can fetch them directly.",
+                "When enabled, a Cast button appears on the player and home screen. " +
+                    "Direct HTTP(S) URLs and local files/content are supported; local media " +
+                    "is exposed to the renderer over a temporary LAN URL. SMB/FTP/authenticated " +
+                    "shares are not cast yet.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

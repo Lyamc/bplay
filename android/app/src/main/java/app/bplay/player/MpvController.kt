@@ -412,26 +412,15 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         // Channel layout / downmix.
         val channels = when (s.stereoMode) {
             "mono" -> "mono"
-            "downmix51" -> "stereo" // mpv downmixes 5.1 to stereo via audio-channels=stereo
+            "stereo", "downmix51" -> "stereo"
             else -> "auto-safe"
         }
         runCatching { lib.setPropertyString("audio-channels", channels) }
 
-        // Audio filter chain. Multiple filters are applied in order.
-        val filters = mutableListOf<String>()
-        if (s.audioCompression != "off") {
-            filters.add("lavfi=[${s.audioCompression}]")
-        }
-        if (s.eqEnabled) {
-            filters.add("lavfi=[equalizer=f=100:t=q:w=1:g=${fmt(s.eqBass.toDouble())}," +
-                "equalizer=f=1000:t=q:w=1:g=${fmt(s.eqMid.toDouble())}," +
-                "equalizer=f=8000:t=q:w=1:g=${fmt(s.eqTreble.toDouble())}]")
-        }
-        if (s.binaural) filters.add("lavfi=[bs2b]")
-        if (s.stereoWiden != 0f) filters.add("lavfi=[stereowiden=delay=${fmt((18 * s.stereoWiden).toDouble())}:feedback=${fmt((0.3 * s.stereoWiden).toDouble())}]")
-
-        runCatching { lib.command(arrayOf("change-list", "af", "clr", "")) }
-        filters.forEach { f -> runCatching { lib.command(arrayOf("change-list", "af", "append", f)) } }
+        // The bundled libmpv has libavfilter filters disabled, so equalizer,
+        // dynamics, binaural and widening are implemented as Android audio
+        // effects attached to mpv's AudioTrack session instead.
+        AudioEffects.apply(appContext, s)
     }
 
     private fun applySubtitleSettings(lib: MpvNative, s: Settings) {
@@ -441,8 +430,19 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
             return if (hex.length == 8) "#$a${hex.substring(2)}" else "#$a$hex"
         }
         runCatching { lib.setPropertyString("sub-color", s.subFontColor) }
-        runCatching { lib.setPropertyString("sub-back-color",
-            if (s.subBgEnabled) withAlpha(s.subBgColor, s.subBgOpacity) else "#00000000") }
+        // libass uses sub-back-color for both the background box and shadow;
+        // choose background-box style when a background is requested, otherwise
+        // keep the outline-and-shadow style and feed the shadow colour.
+        runCatching {
+            lib.setPropertyString("sub-border-style",
+                if (s.subBgEnabled) "background-box" else "outline-and-shadow")
+        }
+        val backColor = when {
+            s.subBgEnabled -> withAlpha(s.subBgColor, s.subBgOpacity)
+            s.subShadowEnabled -> withAlpha(s.subShadowColor, s.subShadowOpacity)
+            else -> "#00000000"
+        }
+        runCatching { lib.setPropertyString("sub-back-color", backColor) }
         runCatching { lib.setPropertyString("sub-outline-color", "#FF000000") }
         runCatching { lib.setPropertyDouble("sub-outline-size", s.subOutlineSize.toDouble()) }
         runCatching { lib.setPropertyDouble("sub-shadow-offset",
@@ -1367,6 +1367,9 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
             }
             HdrMapping.apply(lib, appContext, videoSettings(), HdrMapping.isHdrTransfer(gamma))
             syncStereoShaders(lib, videoSettings())
+            // Re-apply after the AudioTrack exists so the session effect chain
+            // is attached to the new track.
+            AudioEffects.apply(appContext, videoSettings())
             onFileLoaded?.invoke()
 
             val seek = pendingSeek
@@ -1641,6 +1644,7 @@ class MpvController(context: Context, private val prefs: AppPrefs) :
         runCatching { mpv?.removeObserver(this) }
         runCatching { mpv?.removeLogObserver(this) }
         runCatching { mpv?.destroy() }
+        AudioEffects.release()
     }
 
     private fun mpvDither(v: String): String = when (v) {

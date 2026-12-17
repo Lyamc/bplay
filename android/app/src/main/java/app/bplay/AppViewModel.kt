@@ -34,6 +34,8 @@ import app.bplay.data.NetworkProbe
 import app.bplay.data.NetworkSafety
 import app.bplay.data.MediaMetadata
 import app.bplay.player.CastController
+import app.bplay.player.CastDevice
+import app.bplay.player.LocalCastServer
 import app.bplay.player.ChipOverride
 import app.bplay.player.PlayerChips
 import app.bplay.data.LocalMedia
@@ -59,7 +61,6 @@ import app.bplay.data.TestResult
 import app.bplay.data.kindForName
 import app.bplay.player.ExportWorker
 import app.bplay.player.ExportOptions
-import app.bplay.player.CropRegion
 import app.bplay.player.MpvController
 import app.bplay.player.NativeSmbStream
 import app.bplay.ui.components.ThumbnailCache
@@ -125,6 +126,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     private val historyThumbs = HistoryThumbnails(context)
     val libraryMetadata = LibraryMetadata()
     val castController = CastController()
+    private val castServer = LocalCastServer(context)
     val prefs = AppPrefs(context)
     val profileStore = ProfileStore(context)
     val backup: BackupManager by lazy { BackupManager(prefs, profileStore) }
@@ -212,6 +214,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     val lyrics: StateFlow<List<app.bplay.data.LyricLine>> = _lyrics.asStateFlow()
 
     fun loadLyricsFor(uri: String) {
+        _lyrics.value = emptyList()
         viewModelScope.launch {
             val sibling = uri.substringBeforeLast('.') + ".lrc"
             val text = withContext(Dispatchers.IO) {
@@ -222,13 +225,16 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                         sibling.startsWith("/") -> File(sibling).takeIf { it.isFile }?.readText()
                         sibling.startsWith("smb://", true) ||
                             sibling.startsWith("ftp://", true) ||
-                            sibling.startsWith("http://", true) -> BendApi.readText(sibling)
+                            sibling.startsWith("http://", true) ||
+                            sibling.startsWith("https://", true) -> BendApi.readText(sibling)
                         else -> null
                     }
                 } catch (_: Exception) {
                     null
                 }
             }
+            // Ignore a late lyric read if the user already changed track.
+            if (_queue.value.current?.uri != uri) return@launch
             val s = prefs.settings.value
             val parsed = if (text.isNullOrBlank()) emptyList()
             else BendApi.parseLrc(text)
@@ -741,7 +747,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     fun startCore() {
         viewModelScope.launch {
             _coreState.value = CoreUiState(CorePhase.Starting)
-            val ok = withContext(Dispatchers.IO) { BendApi.start(context) }
+            val ok = withContext(Dispatchers.IO) { BendApi.start(context, prefs.settings.value.allowNtlmv1) }
             if (!ok) {
                 _coreState.value = CoreUiState(
                     CorePhase.Offline,
@@ -1158,7 +1164,16 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     /** Discover DLNA/UPnP renderers. Only called from an explicit user action. */
     fun scanCastDevices() {
-        viewModelScope.launch { castController.discover() }
+        viewModelScope.launch {
+            castController.discover()
+            val saved = prefs.settings.value.castDeviceUdn
+            if (saved.isNotBlank()) castController.selectByUdn(saved)
+        }
+    }
+
+    fun selectCastDevice(device: CastDevice) {
+        castController.select(device)
+        prefs.update { it.copy(castDeviceUdn = device.udn) }
     }
 
     /** Cast the item currently in the queue to the selected renderer. */
@@ -1168,8 +1183,20 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             return
         }
         viewModelScope.launch {
+            castServer.stop()
+            castController.selected.value?.let { device ->
+                prefs.update { it.copy(castDeviceUdn = device.udn) }
+            }
             val uri = if (!item.viaCore) {
-                item.uri
+                if (item.uri.startsWith("content://") || item.uri.startsWith("file://") ||
+                    item.uri.startsWith("/")
+                ) {
+                    // Local files are app-private or behind SAF; serve them over
+                    // a temporary LAN URL for the renderer.
+                    castServer.start(item.uri)
+                } else {
+                    item.uri
+                }
             } else {
                 runCatching {
                     val info = BendApi.smbInfo(item.uri)
@@ -1181,12 +1208,14 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                 }.getOrNull()
             }
             if (uri == null) {
-                message("Casting requires a direct HTTP URL")
+                castServer.stop()
+                message("Casting supports direct HTTP(S) URLs and local files")
                 return@launch
             }
             // Avoid two copies of the same video playing at once.
             if (controller.state.value.playing) controller.setPaused(true)
             castController.play(uri, item.title)
+            if (!castController.casting.value) castServer.stop()
         }
     }
 
@@ -1194,7 +1223,12 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         viewModelScope.launch { castController.pause() }
     }
 
+    fun castResume() {
+        viewModelScope.launch { castController.resume() }
+    }
+
     fun castStop() {
+        castServer.stop()
         viewModelScope.launch { castController.stop() }
     }
 
@@ -1587,7 +1621,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         viewModelScope.launch {
             if (item.viaCore && !BendApi.isReady() && !retriedDeadCore) {
                 retriedDeadCore = true
-                if (withContext(Dispatchers.IO) { BendApi.start(context) }) {
+                if (withContext(Dispatchers.IO) { BendApi.start(context, prefs.settings.value.allowNtlmv1) }) {
                     playCurrent()
                     return@launch
                 }
@@ -1973,7 +2007,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         suppressResumePrompt = false
         viewModelScope.launch {
             if (item.viaCore && !BendApi.isReady()) {
-                if (!withContext(Dispatchers.IO) { BendApi.start(context) }) {
+                if (!withContext(Dispatchers.IO) { BendApi.start(context, prefs.settings.value.allowNtlmv1) }) {
                     message("engine offline — network shares unavailable")
                     _screen.value = Screen.Home
                     return@launch
@@ -2033,8 +2067,9 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             if (item.viaCore) {
                 storedTrack(item.uri, "audio")?.let { controller.setAudioTrack(it) }
                 storedTrack(item.uri, "sub")?.let { controller.setSubtitleTrack(it) }
-                loadLyricsFor(item.uri)
             }
+            // Sibling .lrc lyrics work for local files as well as share URLs.
+            loadLyricsFor(item.uri)
             applyCurrentDelays()
             val resumeMode = prefs.settings.value.resumeMode
             if (!skipPrompt && resumeMode != "never" && startAt <= 0.0) {
@@ -2325,6 +2360,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     /** Fully stop playback when the app is being closed/dismissed. */
     fun closePlayback() {
+        castServer.stop()
         savedState["restore"] = false
         saveProgress()
         revokeSmbToken()
@@ -2534,6 +2570,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
 
     override fun onCleared() {
         super.onCleared()
+        castServer.stop()
         PlayerHolder.unregisterShell("compose")
         PlayerHolder.sessionActive = false
         if (!PlayerHolder.hasActiveUi) {

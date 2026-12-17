@@ -44,7 +44,7 @@ class BackupManager(
         private val NETWORK_KEYS = setOf(
             "bandwidthLimitEnabled", "bandwidthLimitKbps", "networkReadaheadSecs",
             "cacheRefreshMode", "cachePaceKbps", "cachePaceFixed", "networkCacheMode",
-            "cacheMb", "allowSmb1", "allowNtlmv1",
+            "cacheMb", "allowNtlmv1",
         )
         private val LIBRARY_KEYS = setOf(
             "libraryInternetMetadata", "libraryMetadataServer", "libraryMetadataApiKey",

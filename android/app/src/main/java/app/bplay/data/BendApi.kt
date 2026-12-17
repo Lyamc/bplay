@@ -82,11 +82,15 @@ object BendApi {
         }
     }
 
-    fun start(context: Context): Boolean {
+    fun start(
+        context: Context,
+        allowNtlmv1: Boolean = false,
+    ): Boolean {
         if (started && available) return true
         started = true
         val ok = runCatching {
             val data = File(context.filesDir, "core").apply { mkdirs() }.absolutePath
+            BPlayEngine.setEnv("BPLAY_ALLOW_NTLMV1", if (allowNtlmv1) "1" else "0")
             val rc = BPlayEngine.start(data, context.cacheDir.absolutePath)
             log("engine: start rc=$rc data=$data")
             rc == 0

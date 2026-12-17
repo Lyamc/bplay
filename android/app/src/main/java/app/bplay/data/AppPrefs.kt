@@ -37,8 +37,6 @@ data class Settings(
     val seekStep: Int = 10,
     val accent: String = "teal",
     val sort: String = "name",
-    /** Library tab filter: Libraries, History, Playlists, or Favourites. */
-    val libraryFilter: String = "Libraries",
     /** Network/local browse layout: auto (intelligent), list, or cards. */
     val browseView: String = "auto",
     /**
@@ -94,7 +92,6 @@ data class Settings(
     val stereoAnaglyph: String = "red-cyan",
     val shaders: List<Shader> = emptyList(),
     val profile: String = QualityProfile.High.name,
-    val lowPower: Boolean = false,
     val skipLoopFilter: String = "default",
     val frameDrop: String = "vo",
     val lavcFast: Boolean = false,
@@ -103,9 +100,7 @@ data class Settings(
     // App behaviour
     val appTextScale: Float = 1.0f,
     val scrollMomentum: Boolean = true,
-    val scrollCarousel: Boolean = true,
     /** Carousel rebound/settle feel: "plush", "snappy", or "tight". */
-    val scrollFeel: String = "plush",
     val gesturePlayerControls: Boolean = true,
     val showPlayerChips: Boolean = true,
     val playHoldTimeScale: Boolean = true,
@@ -226,7 +221,6 @@ data class Settings(
     val endReturnDelaySecs: Float = 1.5f,
     val favourites: List<Favourite> = emptyList(),
     val libraries: List<MediaLibrary> = emptyList(),
-    val allowSmb1: Boolean = false,
     val allowNtlmv1: Boolean = false,
 )
 
@@ -301,7 +295,6 @@ class AppPrefs(context: Context) {
         seekStep = spInt("seekStep", 10),
         accent = sp.getString("accent", "teal") ?: "teal",
         sort = sp.getString("sort", "name") ?: "name",
-        libraryFilter = sp.getString("libraryFilter", "Libraries") ?: "Libraries",
         browseView = sp.getString("browseView", "auto") ?: "auto",
         browseNameMode = sp.getString("browseNameMode", "scroll") ?: "scroll",
         cacheRefreshMode = sp.getString("cacheRefreshMode", "bursty") ?: "bursty",
@@ -337,7 +330,6 @@ class AppPrefs(context: Context) {
         stereoAnaglyph = sp.getString("stereoAnaglyph", "red-cyan") ?: "red-cyan",
         shaders = parseShaders(sp.getString("shaders", null)),
         profile = sp.getString("profile", QualityProfile.High.name) ?: QualityProfile.High.name,
-        lowPower = sp.getBoolean("lowPower", false),
         skipLoopFilter = sp.getString("skipLoopFilter", "default") ?: "default",
         frameDrop = sp.getString("frameDrop", "vo") ?: "vo",
         lavcFast = sp.getBoolean("lavcFast", false),
@@ -365,8 +357,6 @@ class AppPrefs(context: Context) {
         previewExpanded = sp.getBoolean("previewExpanded", false),
         previewPinned = sp.getBoolean("previewPinned", true),
         scrollMomentum = sp.getBoolean("scrollMomentum", true),
-        scrollCarousel = sp.getBoolean("scrollCarousel", true),
-        scrollFeel = sp.getString("scrollFeel", "plush") ?: "plush",
         gesturePlayerControls = sp.getBoolean("gesturePlayerControlsV2", true),
         showPlayerChips = sp.getBoolean("showPlayerChips", true),
         playHoldTimeScale = sp.getBoolean("playHoldTimeScale", true),
@@ -454,7 +444,6 @@ class AppPrefs(context: Context) {
         endReturnDelaySecs = spFloat("endReturnDelaySecs", 1.5f),
         favourites = parseFavourites(sp.getString("favourites", null)),
         libraries = parseLibraries(sp.getString("libraries", null)),
-        allowSmb1 = sp.getBoolean("allowSmb1", false),
         allowNtlmv1 = sp.getBoolean("allowNtlmv1", false),
         )
     }
@@ -559,7 +548,6 @@ class AppPrefs(context: Context) {
             .putInt("seekStep", next.seekStep)
             .putString("accent", next.accent)
             .putString("sort", next.sort)
-            .putString("libraryFilter", next.libraryFilter)
             .putString("browseView", next.browseView)
             .putString("browseNameMode", next.browseNameMode)
             .putString("cacheRefreshMode", next.cacheRefreshMode)
@@ -595,7 +583,6 @@ class AppPrefs(context: Context) {
             .putString("stereoAnaglyph", next.stereoAnaglyph)
             .putString("shaders", shadersJson(next.shaders))
             .putString("profile", next.profile)
-            .putBoolean("lowPower", next.lowPower)
             .putString("skipLoopFilter", next.skipLoopFilter)
             .putString("frameDrop", next.frameDrop)
             .putBoolean("lavcFast", next.lavcFast)
@@ -622,8 +609,6 @@ class AppPrefs(context: Context) {
             .putBoolean("previewExpanded", next.previewExpanded)
             .putBoolean("previewPinned", next.previewPinned)
             .putBoolean("scrollMomentum", next.scrollMomentum)
-            .putBoolean("scrollCarousel", next.scrollCarousel)
-            .putString("scrollFeel", next.scrollFeel)
             .putBoolean("gesturePlayerControlsV2", next.gesturePlayerControls)
             .putBoolean("showPlayerChips", next.showPlayerChips)
             .putBoolean("playHoldTimeScale", next.playHoldTimeScale)
@@ -704,7 +689,6 @@ class AppPrefs(context: Context) {
             .putFloat("endReturnDelaySecs", next.endReturnDelaySecs)
             .putString("favourites", favouritesJson(next.favourites))
             .putString("libraries", librariesJson(next.libraries))
-            .putBoolean("allowSmb1", next.allowSmb1)
             .putBoolean("allowNtlmv1", next.allowNtlmv1)
             .apply()
         _settings.value = next

@@ -168,6 +168,27 @@ instead of failing silently, and accepts a rendered lyric bitmap through
 `u_lyric`/`u_lyric_alpha` when GPU lyric compositing is enabled. `core/viz.bend`
 remains as a pure policy/legacy fallback and is still covered by tests.
 
+Audio effects use the same mpv AudioTrack session id through Android's
+`AudioEffect` framework (`Equalizer`, `DynamicsProcessing`, `Virtualizer`) in
+`AudioEffects.kt`, because the bundled libmpv's libavfilter is built without
+filters. Equalizer bands are interpolated from the bass/mid/treble settings;
+dynamics maps the selected compression mode to a compressor curve; stereo
+widening/binaural map to the platform Virtualizer.
+
+## Clip export and casting
+
+`ExportWorker` uses Android `MediaExtractor` + `MediaMuxer` to copy selected
+audio/video tracks into an MP4 with optional trim (video starts on the next sync
+frame at/after the requested start; timestamps are rebased to zero). Output is
+written to a cache file and then copied into the SAF destination URI. The
+bundled libavcodec is decoder-only (`--disable-muxers --disable-encoders
+--disable-filters`), so mpv encoding/crop is not used.
+
+`LocalCastServer` exposes local file/content media through an ephemeral,
+random-path LAN HTTP server with Range support for DLNA/UPnP renderers; direct
+unauthenticated HTTP(S) items are passed straight to the renderer. Selected
+renderer UDN is persisted in settings.
+
 ## UI shells
 
 The Android app is built from one source tree with two Gradle `shell` flavors:

@@ -206,6 +206,11 @@ class CastController {
 
     suspend fun pause() = transport("Pause", "<InstanceID>0</InstanceID>")
 
+    suspend fun resume() = transport(
+        "Play",
+        "<InstanceID>0</InstanceID><Speed>1</Speed>",
+    )
+
     suspend fun stop() = withContext(Dispatchers.IO) {
         val d = _selected.value ?: return@withContext
         soap(d.avTransportUrl, "AVTransport:1", "Stop", "<InstanceID>0</InstanceID>")

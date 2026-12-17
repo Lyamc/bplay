@@ -107,6 +107,16 @@ Java_app_bplay_engine_BPlayEngine_nativeInit(JNIEnv *env, jobject thiz, jstring 
     return 0;
 }
 
+JNIEXPORT void JNICALL
+Java_app_bplay_engine_BPlayEngine_nativeSetEnv(JNIEnv *env, jclass cls, jstring name, jstring value) {
+    (void)cls;
+    char *n = jstr_dup(env, name);
+    char *v = jstr_dup(env, value);
+    if (n && v) setenv(n, v, 1);
+    free(n);
+    free(v);
+}
+
 JNIEXPORT jint JNICALL
 Java_app_bplay_engine_BPlayEngine_nativeDispatch(JNIEnv *env, jclass cls, jstring json) {
     (void)cls;

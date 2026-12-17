@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -114,115 +115,134 @@ fun MusicDisplay(
     val nextLyric = if (activeIndex >= 0 && activeIndex + 1 < lyrics.size) {
         lyrics[activeIndex + 1].text
     } else ""
+    val previousLyric = if (activeIndex > 0) lyrics[activeIndex - 1].text else ""
+    val lyricPos = settings.lyricPosition
+    val showLyrics = settings.musicShowLyrics
 
-    Column(
-        Modifier.fillMaxSize().background(Color.Black).padding(if (compact) 8.dp else 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.weight(1f))
-        if (settings.musicShowCover && !compact && (coverUrl != null || coverFile != null)) {
-            CoverArt(coverUrl, coverFile, Modifier.size(220.dp).clip(RoundedCornerShape(16.dp)))
-            Spacer(Modifier.height(16.dp))
-        }
-        Text(
-            DisplayNames.humanize(title),
-            color = Color.White,
-            style = MaterialTheme.typography.titleMedium,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-        )
-        Spacer(Modifier.height(12.dp))
-
-        if (visualizer != "none" && !hasPermission) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Column(
+            Modifier.fillMaxSize().padding(if (compact) 8.dp else 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (settings.musicShowCover && !compact && (coverUrl != null || coverFile != null)) {
+                CoverArt(coverUrl, coverFile, Modifier.size(220.dp).clip(RoundedCornerShape(16.dp)))
+                Spacer(Modifier.height(16.dp))
+            }
             Text(
-                "The visualizer analyses BPlay's own playback. Android requires microphone " +
-                    "permission for its Visualizer API; no microphone audio is recorded.",
-                color = Color.White.copy(alpha = 0.72f),
-                style = MaterialTheme.typography.labelSmall,
+                DisplayNames.humanize(title),
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 8.dp),
+                maxLines = 2,
             )
-            TextButton(onClick = {
-                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }) { Text("Enable audio visualizer") }
-        }
-
-        if (visualizer != "none") {
-            Box(Modifier.fillMaxWidth().height(if (compact) 120.dp else 200.dp)) {
-                when (visualizer) {
-                    "bars" -> MusicBars(audio.bands)
-                    "wave" -> MusicWave(audio.waveform)
-                    "spectrogram" -> MusicSpectrogram(audio.bands)
-                    "meter" -> MusicMeter(audio.level)
-                    "shader" -> {
-                        val shader = settings.visualizerShaders.firstOrNull { it.id == settings.musicShaderId }
-                        val source = shader?.source?.takeIf { it.isNotBlank() }
-                            ?: shader?.path.orEmpty()
-                        if (shader != null && source.isNotBlank()) {
-                            var shaderError by remember(shader.id) { mutableStateOf<String?>(null) }
-                            val lyricBitmap: Bitmap? = if (
-                                settings.lyricGpuEnabled && settings.musicShowLyrics &&
-                                activeLyric.isNotBlank()
-                            ) {
-                                remember(activeLyric, nextLyric, settings.lyricFontSize,
-                                    settings.lyricColor, settings.lyricOpacity,
-                                    settings.lyricActiveColor, settings.lyricInactiveColor) {
-                                    renderLyricBitmap(settings, activeLyric, nextLyric)
-                                }
-                            } else null
-                            key(shader.id) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        VisualizerShaderView(
-                                            context = ctx,
-                                            source = source,
-                                            audioProvider = { AudioTap.frame.value },
-                                            onError = { msg -> shaderError = msg },
-                                        )
-                                    },
-                                    update = { view -> view.setLyricTexture(lyricBitmap) },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                            shaderError?.let { err ->
-                                Text(
-                                    err,
-                                    color = Color(0xFFFF8A80),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.align(Alignment.BottomCenter),
-                                )
-                            }
-                        } else {
-                            Text(
-                                "No visualizer shader selected",
-                                color = Color.White,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                        }
-                    }
-                }
-                if (tapError != null && hasPermission) {
-                    Text(
-                        "Audio tap unavailable: $tapError",
-                        color = Color(0xFFFFB74D),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.align(Alignment.TopEnd),
-                    )
-                }
+            if (showLyrics && lyricPos == "center") {
+                Spacer(Modifier.height(8.dp))
+                LyricText(settings, previousLyric, activeLyric, nextLyric, compact)
             }
             Spacer(Modifier.height(12.dp))
+
+            if (visualizer != "none" && !hasPermission) {
+                Text(
+                    "The visualizer analyses BPlay's own playback. Android requires microphone " +
+                        "permission for its Visualizer API; no microphone audio is recorded.",
+                    color = Color.White.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                TextButton(onClick = {
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }) { Text("Enable audio visualizer") }
+            }
+
+            if (visualizer != "none") {
+                Box(Modifier.fillMaxWidth().height(if (compact) 120.dp else 200.dp)) {
+                    when (visualizer) {
+                        "bars" -> MusicBars(audio.bands)
+                        "wave" -> MusicWave(audio.waveform)
+                        "spectrogram" -> MusicSpectrogram(audio.bands)
+                        "meter" -> MusicMeter(audio.level)
+                        "shader" -> {
+                            val shader = settings.visualizerShaders.firstOrNull { it.id == settings.musicShaderId }
+                            val source = shader?.source?.takeIf { it.isNotBlank() }
+                                ?: shader?.path.orEmpty()
+                            if (shader != null && source.isNotBlank()) {
+                                var shaderError by remember(shader.id) { mutableStateOf<String?>(null) }
+                                val lyricBitmap: Bitmap? = if (
+                                    settings.lyricGpuEnabled && showLyrics &&
+                                    activeLyric.isNotBlank()
+                                ) {
+                                    remember(previousLyric, activeLyric, nextLyric,
+                                        settings.lyricFontSize, settings.lyricColor,
+                                        settings.lyricOpacity, settings.lyricActiveColor,
+                                        settings.lyricInactiveColor) {
+                                        renderLyricBitmap(settings, previousLyric, activeLyric, nextLyric)
+                                    }
+                                } else null
+                                key(shader.id) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            VisualizerShaderView(
+                                                context = ctx,
+                                                source = source,
+                                                audioProvider = { AudioTap.frame.value },
+                                                onError = { msg -> shaderError = msg },
+                                            )
+                                        },
+                                        update = { view -> view.setLyricTexture(lyricBitmap) },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                shaderError?.let { err ->
+                                    Text(
+                                        err,
+                                        color = Color(0xFFFF8A80),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    "No visualizer shader selected",
+                                    color = Color.White,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+                            }
+                        }
+                    }
+                    if (tapError != null && hasPermission) {
+                        Text(
+                            "Audio tap unavailable: $tapError",
+                            color = Color(0xFFFFB74D),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.align(Alignment.TopEnd),
+                        )
+                    }
+                }
+            }
         }
 
-        if (settings.musicShowLyrics) {
-            LyricText(settings, activeLyric, nextLyric, compact)
+        if (showLyrics && lyricPos != "center") {
+            Box(
+                Modifier.fillMaxSize().padding(if (compact) 8.dp else 16.dp),
+                contentAlignment = if (lyricPos == "top") Alignment.TopCenter else Alignment.BottomCenter,
+            ) {
+                LyricText(settings, previousLyric, activeLyric, nextLyric, compact)
+            }
         }
-        Spacer(Modifier.weight(1f))
     }
 }
 
-/** Styled lyric display: active line highlighted, next line dimmed. */
+/** Styled lyric display: previous/active/next lines. */
 @Composable
-private fun LyricText(settings: Settings, active: String, next: String, compact: Boolean) {
+private fun LyricText(
+    settings: Settings,
+    previous: String,
+    active: String,
+    next: String,
+    compact: Boolean,
+) {
     val activeColor = parseHexColor(settings.lyricActiveColor).withOpacity(settings.lyricOpacity)
     val inactiveColor = parseHexColor(settings.lyricInactiveColor).withOpacity(settings.lyricOpacity * 0.7f)
     val baseColor = parseHexColor(settings.lyricColor).withOpacity(settings.lyricOpacity)
@@ -262,6 +282,17 @@ private fun LyricText(settings: Settings, active: String, next: String, compact:
             else -> Alignment.CenterHorizontally
         },
     ) {
+        if (previous.isNotBlank()) {
+            Text(
+                previous,
+                style = style.copy(
+                    color = baseColor.copy(alpha = baseColor.alpha * 0.55f),
+                    fontSize = (fontSize * 0.75f).sp,
+                ),
+                textAlign = align,
+                maxLines = 1,
+            )
+        }
         if (active.isNotBlank()) {
             Text(active, style = style.copy(color = activeColor), textAlign = align, maxLines = 2)
         }
@@ -279,10 +310,15 @@ private fun LyricText(settings: Settings, active: String, next: String, compact:
     }
 }
 
-/** Compose the active lyric lines into a bitmap for shaders sampling u_lyric. */
-private fun renderLyricBitmap(settings: Settings, active: String, next: String): Bitmap {
+/** Compose the lyric lines into a bitmap for shaders sampling u_lyric. */
+private fun renderLyricBitmap(
+    settings: Settings,
+    previous: String,
+    active: String,
+    next: String,
+): Bitmap {
     val w = 512
-    val h = 160
+    val h = 180
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     if (settings.lyricBgEnabled) {
@@ -324,15 +360,23 @@ private fun renderLyricBitmap(settings: Settings, active: String, next: String):
         parseHexColor(settings.lyricInactiveColor).withOpacity(settings.lyricOpacity * 0.7f),
         22f * scale, false,
     )
+    val base = parseHexColor(settings.lyricColor).withOpacity(settings.lyricOpacity)
+    val prevPaint = paint(
+        base.copy(alpha = base.alpha * 0.55f),
+        18f * scale, false,
+    )
     fun fit(text: String, p: Paint, maxWidth: Float): String {
         if (text.isEmpty()) return text
         var t = text
         while (p.measureText(t) > maxWidth && t.length > 4) t = t.dropLast(2).trimEnd() + "\u2026"
         return t
     }
-    canvas.drawText(fit(active, activePaint, w - 24f), x, 68f, activePaint)
+    if (previous.isNotBlank()) {
+        canvas.drawText(fit(previous, prevPaint, w - 24f), x, 38f, prevPaint)
+    }
+    canvas.drawText(fit(active, activePaint, w - 24f), x, 98f, activePaint)
     if (next.isNotBlank()) {
-        canvas.drawText(fit(next, nextPaint, w - 24f), x, 122f, nextPaint)
+        canvas.drawText(fit(next, nextPaint, w - 24f), x, 150f, nextPaint)
     }
     return bmp
 }

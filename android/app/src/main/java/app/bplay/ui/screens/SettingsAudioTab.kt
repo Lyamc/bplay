@@ -227,7 +227,8 @@ internal fun AudioTab(vm: AppViewModel, s: Settings, overrides: Set<String>,
                 vm.prefs.update { x -> x.copy(stereoMode = v) }
             })
             Spacer(Modifier.height(6.dp))
-            SwitchRow("Binaural (headphones)", "Bauer stereo-to-binaural processing.",
+            SwitchRow("Binaural (headphones)",
+                "Android headphone spatializer (Virtualizer); works best with headphones.",
                 s.binaural, { v -> vm.prefs.update { x -> x.copy(binaural = v) } })
             Spacer(Modifier.height(6.dp))
             Row {
@@ -256,7 +257,8 @@ internal fun AudioTab(vm: AppViewModel, s: Settings, overrides: Set<String>,
                     valueRange = -12f..12f, steps = 12)
             }
             Spacer(Modifier.height(4.dp))
-            Text("Effects take effect on the next frame; the player is updated immediately.",
+            Text("Effects process the Android AudioTrack playback session in real time; " +
+                "support depends on the device audio effect engine.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
