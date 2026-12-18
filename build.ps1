@@ -61,14 +61,21 @@ function Resolve-Toolchain {
         if (-not $ndkDir) { throw "No NDK under $sdk\ndk; set ANDROID_NDK_HOME" }
         $ndk = $ndkDir.FullName
     }
+    $isWin = ($env:OS -eq 'Windows_NT')
     $clang = $env:CLANG
     if (-not $clang) {
-        $clang = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\clang.exe'
+        $hostTag = if ($isWin) { 'windows-x86_64' } else { 'linux-x86_64' }
+        $clangExe = if ($isWin) { 'clang.exe' } else { 'clang' }
+        $clang = Join-Path (Join-Path (Join-Path $ndk 'toolchains') 'llvm') (Join-Path (Join-Path 'prebuilt' $hostTag) (Join-Path 'bin' $clangExe))
     }
     if (-not (Test-Path $clang)) { throw "clang not found: $clang" }
 
+    $vendoredSmb = Join-Path $root 'vendor\native\libsmb2'
     $vcpkg = $env:VCPKG_ROOT
     $smbRoot = $env:SMB2_ROOT
+    if (-not $smbRoot -and (Test-Path (Join-Path $vendoredSmb 'include\smb2\libsmb2.h'))) {
+        $smbRoot = $vendoredSmb
+    }
     if (-not $smbRoot) {
         $candidates = @()
         if ($vcpkg) { $candidates += (Join-Path $vcpkg 'installed\arm64-android') }
@@ -78,17 +85,25 @@ function Resolve-Toolchain {
             if (Test-Path (Join-Path $c 'include\smb2\libsmb2.h')) { $smbRoot = $c; break }
         }
     }
-    if (-not $smbRoot) { throw "libsmb2 not found; set VCPKG_ROOT or SMB2_ROOT" }
+    if (-not $smbRoot) { throw "libsmb2 not found (vendor/native/libsmb2 missing); set SMB2_ROOT" }
     foreach ($p in @((Join-Path $smbRoot 'include\smb2\libsmb2.h'),
                      (Join-Path $smbRoot 'lib\libsmb2.a'))) {
-        if (-not (Test-Path $p)) { throw "libsmb2 not found: $p; set VCPKG_ROOT or SMB2_ROOT" }
+        if (-not (Test-Path $p)) { throw "libsmb2 not found: $p; set SMB2_ROOT" }
     }
     $mpvInc = $env:MPV_INCLUDE_DIR
-    if (-not $mpvInc) { $mpvInc = Join-Path (Split-Path $root -Parent) 'mpv\include' }
+    if (-not $mpvInc) {
+        $vendoredMpv = Join-Path $root 'vendor\native\mpv\include'
+        if (Test-Path (Join-Path $vendoredMpv 'mpv\stream_cb.h')) {
+            $mpvInc = $vendoredMpv
+        } else {
+            $mpvInc = Join-Path (Split-Path $root -Parent) 'mpv\include'
+        }
+    }
     if (-not (Test-Path (Join-Path $mpvInc 'mpv\stream_cb.h'))) {
         throw "mpv headers not found: $mpvInc; set MPV_INCLUDE_DIR"
     }
-    [pscustomobject]@{ Clang = $clang; SmbRoot = $smbRoot; MpvInc = $mpvInc }
+    if (-not $env:ANDROID_HOME -and -not $env:ANDROID_SDK_ROOT) { $env:ANDROID_HOME = $sdk }
+    [pscustomobject]@{ Clang = $clang; SmbRoot = $smbRoot; MpvInc = $mpvInc; Sdk = $sdk }
 }
 
 function Invoke-Proofs {
@@ -183,6 +198,9 @@ $tmp = Join-Path $root '_tmp'
 $outDir = Join-Path $root 'android\app\src\main\jniLibs\arm64-v8a'
 New-Item -ItemType Directory -Force $tmp, $outDir | Out-Null
 $tc = Resolve-Toolchain
+Write-Host "Toolchain: clang=$($tc.Clang)"
+Write-Host "  libsmb2: $($tc.SmbRoot)"
+Write-Host "  mpv headers: $($tc.MpvInc)"
 
 $common = @(
     '--target=aarch64-linux-android28', '-march=armv8-a', '-fPIC', '-std=c11',
@@ -204,8 +222,12 @@ $coreSources += Get-ChildItem (Join-Path $root 'core') -Filter *.bend -File |
     Where-Object { $_.Name -notlike 't_*.bend' } | Select-Object -ExpandProperty FullName
 $vendor = Join-Path $root 'vendor'
 if (Test-Path $vendor) {
+    $nativeVendor = [IO.Path]::GetFullPath((Join-Path $vendor 'native'))
     $coreSources += Get-ChildItem $vendor -File -Recurse |
-        Where-Object { $_.Extension -in @('.bend', '.c', '.h', '.js') } |
+        Where-Object {
+            $_.Extension -in @('.bend', '.c', '.h', '.js') -and
+            -not $_.FullName.StartsWith($nativeVendor, [StringComparison]::OrdinalIgnoreCase)
+        } |
         Select-Object -ExpandProperty FullName
 }
 $coreHash = Get-FileHashText $coreSources
@@ -253,25 +275,49 @@ foreach ($name in $effectNames) {
 # --------------------------------------------------------------- link .so
 # libmpv.so comes from the Android AAR in the Gradle cache.
 $aar = $env:MPV_ANDROID_AAR
-if (-not $aar) {
-    $aar = Get-ChildItem "$env:USERPROFILE\.gradle\caches\modules-2\files-2.1\dev.jdtech.mpv\libmpv" `
-        -Recurse -Filter '*.aar' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($aar) { $aar = $aar.FullName }
+if (-not $aar -or -not (Test-Path $aar)) {
+    $gradleHome = $env:GRADLE_USER_HOME
+    if (-not $gradleHome) {
+        $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+        if ($homeDir) { $gradleHome = Join-Path $homeDir '.gradle' }
+    }
+    if ($gradleHome) {
+        $mpvCache = Join-Path (Join-Path (Join-Path $gradleHome 'caches') 'modules-2') (Join-Path 'files-2.1' (Join-Path 'dev.jdtech.mpv' 'libmpv'))
+        $cached = Get-ChildItem $mpvCache -Recurse -Filter '*.aar' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($cached) { $aar = $cached.FullName }
+    }
+}
+if (-not $aar -or -not (Test-Path $aar)) {
+    # Clean checkout: let Gradle resolve the pinned AAR, then link against it.
+    $gradlew = if ($env:OS -eq 'Windows_NT') { Join-Path $root 'android\gradlew.bat' } else { Join-Path $root 'android\gradlew' }
+    if (Test-Path $gradlew) {
+        Write-Host 'Resolving pinned libmpv AAR through Gradle...'
+        Push-Location (Join-Path $root 'android')
+        try {
+            $resolved = & $gradlew -q :app:printLibMpvAar 2>&1 |
+                Where-Object { "$_" -like 'LIBMPV_AAR=*' } | Select-Object -Last 1
+            if ($resolved) { $aar = "$resolved".Substring('LIBMPV_AAR='.Length).Trim() }
+        } finally {
+            Pop-Location
+        }
+    }
+}
+if (-not $aar -or -not (Test-Path $aar)) {
+    throw 'libmpv AAR not found; run Gradle once or set MPV_ANDROID_AAR'
 }
 $tmpAar = Join-Path $tmp 'aar_libmpv'
-if ($aar -and (Test-Path $aar)) {
-    if (Test-Path $tmpAar) { Remove-Item $tmpAar -Recurse -Force }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($aar, $tmpAar)
-}
-$libMpvDir = if (Test-Path (Join-Path $tmpAar 'jni\arm64-v8a')) { Join-Path $tmpAar 'jni\arm64-v8a' } else { $null }
-$libMpv = if ($libMpvDir) { Join-Path $libMpvDir 'libmpv.so' } else { $null }
+if (Test-Path $tmpAar) { Remove-Item $tmpAar -Recurse -Force }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory($aar, $tmpAar)
+$libMpvDir = Join-Path $tmpAar 'jni\arm64-v8a'
+$libMpv = Join-Path $libMpvDir 'libmpv.so'
+if (-not (Test-Path $libMpv)) { throw "libmpv.so missing from AAR: $aar" }
 
 $engineSo = Join-Path $outDir 'libbplay_engine.so'
 $linkInputs = @($objs) + @($engineObj) + @((Join-Path $tc.SmbRoot 'lib\libsmb2.a'))
 $linkArgs = @($common) + @('-shared', '-o', $engineSo) + $linkInputs
-if ($libMpv) { $linkArgs += @("-L$libMpvDir", '-lmpv') }
+$linkArgs += @("-L$libMpvDir", '-lmpv')
 $linkArgs += @('-llog', '-lm', '-ldl', '-pthread')
 & $tc.Clang @linkArgs
 if ($LASTEXITCODE -ne 0) { throw 'clang failed linking libbplay_engine.so' }

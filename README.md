@@ -1,10 +1,22 @@
 # BPlay
 
 BPlay is a Bend-first Android media player for local files and LAN shares
-(SMB, FTP, and WebDAV). The core logic, state, storage, networking and stream
-effects live under `core/`; the Android application is a thin Kotlin/Compose
-shell around an in-process native engine. Playback does not use a child
-process or loopback HTTP.
+(SMB, FTP, and WebDAV). The in-process engine is split across three layers
+with explicit responsibilities:
+
+- **Bend core (`core/*.bend`)**: storage/WAL model and migrations, share
+  metadata and credential lookup, URI/display/browse/queue/subtitle/lyrics/
+  backup policy, and the cooperative command loop.
+- **Portable C11 effects (`core/effs/`)**: SMB2/FTP/WebDAV stream protocols,
+  fd streaming, the direct libmpv host/JNI, TLS bridge, token table and engine
+  IPC bridge. Android framework types are kept out of the stream effects.
+- **Kotlin/Compose Android shell**: screens, media playback orchestration,
+  MediaCodec export, DLNA casting, Android audio effects/visualizer, SAF and
+  foreground services. It calls the Bend engine in-process; playback does not
+  use a child process or loopback HTTP.
+
+The native build needs no sibling checkouts: libsmb2 and mpv headers are
+vendored under `vendor/native/`, and the libmpv AAR is pinned through Gradle.
 
 ## Architecture
 
@@ -69,8 +81,14 @@ notes and the exact included closure.
 - JDK 17+
 - Android SDK (compileSdk 36) and NDK with clang
 - Bend compiler (`bend`) on `PATH`
-- `libsmb2` for `arm64-android` (vcpkg port or your own build) and mpv headers
 - Python 3 (only for the optional local tools)
+
+Native build inputs are vendored: `vendor/native/libsmb2/` contains the
+arm64-android static library and headers, and `vendor/native/mpv/include/`
+contains the mpv API headers. The libmpv AAR and Android JNI shared libraries
+are resolved from the pinned Gradle dependency `dev.jdtech.mpv:libmpv:1.0.0`;
+on a fresh machine `build.ps1` asks Gradle to resolve it before linking.
+See `vendor/native/README.md` for provenance, licenses and checksums.
 
 Environment overrides (all optional):
 
@@ -78,9 +96,9 @@ Environment overrides (all optional):
 | --- | --- |
 | `ANDROID_HOME` / `ANDROID_SDK_ROOT` | Android SDK |
 | `ANDROID_NDK_HOME` / `CLANG` | NDK toolchain |
-| `VCPKG_ROOT` / `SMB2_ROOT` | libsmb2 for arm64-android |
-| `MPV_INCLUDE_DIR` | mpv headers (`mpv/stream_cb.h`) |
-| `MPV_ANDROID_AAR` | libmpv AAR (defaults to the Gradle cache) |
+| `SMB2_ROOT` | Override vendored libsmb2 root |
+| `MPV_INCLUDE_DIR` | Override vendored mpv headers |
+| `MPV_ANDROID_AAR` | Override the Gradle-resolved libmpv AAR |
 
 ## Building
 
@@ -99,7 +117,16 @@ Environment overrides (all optional):
 
 # Faster -O0 Bend core
 .\build.ps1 -FastCore
+
+# Android instrumented smoke + export-encoder tests on a connected device
+.\tools\android_smoke.ps1
 ```
+
+GitHub Actions runs two jobs: Bend proofs/core tests on Ubuntu, and Android
+JVM tests (including the Robolectric `SettingsSmokeTest` that opens every
+Settings tab) plus Compose/SDF compilation and the Compose debug APK on
+Windows. The instrumented `SettingsDeviceSmokeTest` and `ExportTranscoderTest`
+run on-device via `tools/android_smoke.ps1`.
 
 The native effects are compiled to `_tmp/*.o` and cached by source and header
 hash; a C-only edit relinks quickly. Bend edits regenerate the generated C
@@ -190,11 +217,25 @@ application sandbox.
   with `--disable-muxers --disable-encoders --disable-filters`, so mpv's own
   encoding/crop filters are not used. Local/SAF, direct HTTP(S), and
   SMB/FTP/WebDAV share sources are all accepted (network shares use the native
-  stream token table and a seekable `MediaDataSource`).
+  stream token table and a seekable `MediaDataSource`). Exports run in a
+  `dataSync` foreground service with a progress/cancel notification so they
+  survive the Activity going to the background, and failures are logged under
+  the `BPlayExport` tag with the failing stage and source scheme (no paths or
+  credentials).
 - Audio effects (3-band equalizer, dynamics compressor, stereo widening and
   headphone spatialization) use Android's `AudioEffect` framework on mpv's
   AudioTrack session rather than libavfilter. Sound output still takes effect
   only after the device's effect engine attaches to the playback session.
+- Saved share credentials are resolved and registered inside the native
+  library for stream use: the Bend `smbinfo` reply is parsed in JNI and only
+  the opaque `bpsmb://`/`bpftp://`/`bpdav://` URL crosses back to Kotlin (the
+  Share form's add/test commands still necessarily submit the user-typed
+  credential to the engine store). Token ownership
+  is split into playback, subtitle and ephemeral (cast/export/cover-art)
+  scopes, so changing playback does not revoke a cast or export in progress.
+- `LocalCastServer` serves each request on a bounded worker pool, tracks
+  active client sockets, and closes the listener, active sockets and pool when
+  stopped, ending in-progress renderer transfers immediately.
 - Cover art reads embedded artwork for local/content, direct HTTP(S), and
   SMB/FTP/WebDAV audio (network shares are bridged through an opaque native
   token and a temporary loopback HTTP URL).

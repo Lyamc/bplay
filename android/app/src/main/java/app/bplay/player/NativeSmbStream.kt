@@ -61,4 +61,12 @@ object NativeSmbStream {
     external fun streamSeek(handle: Long, offset: Long): Long
     external fun streamRead(handle: Long, dst: ByteArray, offset: Int, length: Int): Int
     external fun streamClose(handle: Long)
+
+    /**
+     * Resolve a logical share URI (`smb://<id>/path`, `ftp://...`,
+     * `http(s)://...`) into an opaque native stream URL. Credentials are
+     * resolved and registered entirely in native code and never cross JNI
+     * back to Kotlin. Returns null when the share is unknown or invalid.
+     */
+    external fun resolveShareToken(uri: String): String?
 }

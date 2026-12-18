@@ -23,8 +23,14 @@ libsmb2 session/file handle:
   seek abandons in-flight work immediately.
 - **Session reuse** â€” sessions are pooled by host/share/credentials with an
   idle TTL and reconnect on error.
-- **No credentials in URLs** â€” the token table holds the credentials in memory
-  and is cleared when playback stops.
+- **No credentials in URLs** â€” `bpsmb://` URLs carry an opaque token; the
+  native token table holds credentials in memory. The Bend `smbinfo` JSON is
+  parsed in `bplay_jni.c` and registered directly into the native table, so the
+  saved password never crosses into Kotlin source. Token ownership is scoped:
+  playback switches revoke only the active playback stream and its subtitle
+  tokens, while cast/export/cover-art ephemeral tokens survive until released
+  by their owner (and `LocalCastServer.stop()` closes the listener and all
+  active client sockets).
 
 Zero-copy: mpv's `stream_cb` read callback fills a caller-owned buffer. With
 `--stream-buffer-size=262144`, the bridge passes that pointer to

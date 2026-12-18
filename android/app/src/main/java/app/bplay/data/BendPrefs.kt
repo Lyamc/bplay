@@ -27,7 +27,8 @@ class BendPrefs(context: Context, private val table: String) {
 
     private fun load() {
         map.clear()
-        val pairs = nativeLoad(path, table) ?: return
+        if (!nativeAvailable) return
+        val pairs = runCatching { nativeLoad(path, table) }.getOrNull() ?: return
         var i = 0
         while (i + 1 < pairs.size) {
             val k = pairs[i] ?: ""
@@ -108,10 +109,10 @@ class BendPrefs(context: Context, private val table: String) {
             synchronized(lock) {
                 for ((k, v) in pending) {
                     if (v == null) {
-                        nativeRemove(path, table, k)
+                        if (nativeAvailable) runCatching { nativeRemove(path, table, k) }
                         map.remove(k)
                     } else {
-                        nativePut(path, table, k, encode(v))
+                        if (nativeAvailable) runCatching { nativePut(path, table, k, encode(v)) }
                         map[k] = v
                     }
                 }
@@ -149,8 +150,11 @@ class BendPrefs(context: Context, private val table: String) {
     private external fun nativeClear(path: String, table: String)
 
     companion object {
+        @Volatile
+        private var nativeAvailable: Boolean = true
+
         init {
-            System.loadLibrary("bplay_engine")
+            nativeAvailable = runCatching { System.loadLibrary("bplay_engine") }.isSuccess
         }
     }
 }

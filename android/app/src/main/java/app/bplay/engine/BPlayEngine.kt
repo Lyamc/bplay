@@ -20,28 +20,30 @@ object BPlayEngine {
     var onSnapshot: ((String) -> Unit)? = null
     var onEvent: ((String) -> Unit)? = null
 
-    init {
-        System.loadLibrary("bplay_engine")
-    }
+    private val nativeLoaded: Boolean = runCatching { System.loadLibrary("bplay_engine") }.isSuccess
 
-    fun start(dataDir: String, cacheDir: String): Int = nativeInit(dataDir, cacheDir)
+    fun start(dataDir: String, cacheDir: String): Int =
+        if (nativeLoaded) nativeInit(dataDir, cacheDir) else -1
 
     /** Set an environment flag read by the Bend engine (e.g. protocol policy). */
-    fun setEnv(name: String, value: String) = nativeSetEnv(name, value)
+    fun setEnv(name: String, value: String) {
+        if (nativeLoaded) nativeSetEnv(name, value)
+    }
 
-    fun dispatch(cmdJson: String): Int = nativeDispatch(cmdJson)
+    fun dispatch(cmdJson: String): Int =
+        if (nativeLoaded) nativeDispatch(cmdJson) else -1
 
     /** Synchronous storage command (`history.list`, `shares.list`, ...). */
     fun call(cmd: String, timeoutMs: Int = 5000): String? =
-        nativeCall(cmd, timeoutMs)
+        if (nativeLoaded) nativeCall(cmd, timeoutMs) else null
 
     fun attachSurface(surface: Surface?): Int =
-        if (surface == null) nativeDetachSurface() else nativeAttachSurface(surface)
+        if (!nativeLoaded) -1 else if (surface == null) nativeDetachSurface() else nativeAttachSurface(surface)
 
-    fun detachSurface(): Int = nativeDetachSurface()
+    fun detachSurface(): Int = if (nativeLoaded) nativeDetachSurface() else -1
 
     fun openFd(fd: Int, displayName: String, kind: String): Int =
-        nativeOpenFd(fd, displayName, kind)
+        if (nativeLoaded) nativeOpenFd(fd, displayName, kind) else -1
 
     fun tokenSmb(
         token: String,
@@ -52,9 +54,15 @@ object BPlayEngine {
         user: String,
         pass: String,
         domain: String,
-    ): Int = nativeTokenSmb(token, host, port, share, path, user, pass, domain)
+    ): Int = if (nativeLoaded) {
+        nativeTokenSmb(token, host, port, share, path, user, pass, domain)
+    } else {
+        -1
+    }
 
-    fun shutdown() = nativeShutdown()
+    fun shutdown() {
+        if (nativeLoaded) nativeShutdown()
+    }
 
     @Keep
     @JvmStatic

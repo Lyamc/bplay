@@ -29,6 +29,7 @@ internal data class TranscodedVideo(
 internal class MediaTranscoder(
     private val isCancelled: () -> Boolean,
     private val onProgress: (String) -> Unit,
+    private val preferredVideoEncoder: String? = null,
 ) {
 
     fun transcodeVideo(
@@ -519,35 +520,55 @@ internal class MediaTranscoder(
         bitrate: Int,
     ): MediaCodec {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        val tried = LinkedHashSet<String>()
         val failures = mutableListOf<String>()
+        val candidates = mutableListOf<Pair<MediaCodecInfo, String>>()
         for (mime in listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)) {
-            val candidates = list.codecInfos
-                .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
-                .sortedBy { info ->
-                    val soft = info.name.contains("google", true) || info.name.contains("android", true)
-                    if (soft) 0 else 1
-                }
-            for (info in candidates) {
-                if (!tried.add(info.name)) continue
-                val codec = runCatching { MediaCodec.createByCodecName(info.name) }.getOrNull()
-                    ?: continue
-                val fmt = MediaFormat.createVideoFormat(mime, width, height)
-                fmt.setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-                )
-                fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                val ok = runCatching {
-                    codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    codec.start()
-                }
-                if (ok.isSuccess) return codec
-                failures += "${info.name}: ${ok.exceptionOrNull()?.message}"
-                runCatching { codec.release() }
+            for (info in list.codecInfos) {
+                if (!info.isEncoder) continue
+                if (!info.supportedTypes.any { it.equals(mime, true) }) continue
+                if (candidates.any { it.first.name == info.name }) continue
+                candidates += info to mime
             }
+        }
+        val preferred = preferredVideoEncoder?.takeIf { it.isNotBlank() }
+        val ordered = if (preferred != null) {
+            val exact = candidates.filter { it.first.name == preferred }
+            if (exact.isEmpty()) {
+                throw IOException("Requested video encoder is not available: $preferred")
+            }
+            exact
+        } else {
+            candidates.sortedBy { (info, _) ->
+                val soft = info.name.contains("google", true) || info.name.contains("android", true)
+                if (soft) 0 else 1
+            }
+        }
+        for ((info, mime) in ordered) {
+            val codec = runCatching { MediaCodec.createByCodecName(info.name) }.getOrNull()
+                ?: continue
+            val fmt = MediaFormat.createVideoFormat(mime, width, height)
+            fmt.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+            )
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            val ok = runCatching {
+                codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+            }
+            if (ok.isSuccess) {
+                android.util.Log.i(
+                    "BPlayExport",
+                    "video encoder selected: ${info.name} ($mime, ${width}x${height}, ${bitrate}bps)",
+                )
+                return codec
+            }
+            val message = "${info.name}: ${ok.exceptionOrNull()?.message}"
+            failures += message
+            android.util.Log.w("BPlayExport", "video encoder rejected: $message")
+            runCatching { codec.release() }
         }
         throw IOException(
             "No H.264/HEVC encoder accepts ${width}x${height} YUV420 input" +

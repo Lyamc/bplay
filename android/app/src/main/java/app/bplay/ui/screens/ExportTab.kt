@@ -33,12 +33,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.bplay.AppViewModel
 import app.bplay.player.CropRegion
 import app.bplay.player.ExportOptions
-import kotlinx.coroutines.launch
 
 @Composable
 fun ExportTab(vm: AppViewModel) {
     val progress by vm.exportProgress.collectAsStateWithLifecycle()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var sourceUrl by remember { mutableStateOf("") }
     var startText by remember { mutableStateOf("") }
@@ -81,7 +79,7 @@ fun ExportTab(vm: AppViewModel) {
             videoBitrateKbps = videoBitrate.trim().toIntOrNull()?.takeIf { it > 0 },
             audioBitrateKbps = audioBitrate.trim().toIntOrNull()?.takeIf { it > 0 } ?: 128,
         )
-        scope.launch { vm.runExport(opts) }
+        vm.runExport(opts)
     }
 
     Column(

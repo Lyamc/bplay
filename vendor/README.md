@@ -14,6 +14,7 @@ inside the vendored files therefore stay unchanged, while `core/` imports use
 | `networking/bend-tls/src/` | `hypermemetic/bend-tls` (`d761bcb`) | 19 | Hashing and AEAD primitives imported by bdb and bcrypto. Only the imported `src/` closure is included. |
 | `databases/bdb/` | local `bdb` tree | 5 | `bdb_storage`, `bdb_sql`, `bdb_value`, `bdb_engine` modules used by the app store. License: MIT-0, see `databases/bdb/LICENSE`. |
 | `security/bcrypto/` | local `bcrypto` tree | 54 | Symmetric/hash primitives imported by `bnet_smb/crypto.bend`; only the transitive closure is included. This tree did not ship a license file, so no license is asserted here beyond the upstream authors' terms. |
+| `native/` | libsmb2 6.2 + mpv headers | 16 | Vendored arm64-android libsmb2 static library/headers and mpv C headers for a hermetic native build. See `native/README.md` and `native/SHA256SUMS`; libmpv runtime binaries remain the pinned Gradle AAR. |
 
 Only the transitive closure required by `core/` is copied, not whole upstream
 repositories. `build.ps1` and `tools/native_smoke.ps1` hash all `*.bend` files

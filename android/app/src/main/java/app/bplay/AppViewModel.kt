@@ -36,6 +36,7 @@ import app.bplay.data.MediaMetadata
 import app.bplay.player.CastController
 import app.bplay.player.CastDevice
 import app.bplay.player.LocalCastServer
+import app.bplay.player.TokenScope
 import app.bplay.player.ChipOverride
 import app.bplay.player.PlayerChips
 import app.bplay.data.LocalMedia
@@ -59,8 +60,8 @@ import app.bplay.data.StreamProbe
 import app.bplay.data.SubtitleRef
 import app.bplay.data.TestResult
 import app.bplay.data.kindForName
-import app.bplay.player.ExportWorker
 import app.bplay.player.ExportOptions
+import app.bplay.player.ExportService
 import app.bplay.player.MpvController
 import app.bplay.player.NativeSmbStream
 import app.bplay.ui.components.ThumbnailCache
@@ -159,40 +160,18 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             ?: QualityPresets.values(id)
     }
 
-    // Export / transcode
-    private var exportWorker: ExportWorker? = null
-
+    // Export / transcode (runs in ExportService foreground service)
     private fun revokeSmbToken() {
         PlayerHolder.revokeTokens()
     }
-    private val _exportProgress = MutableStateFlow<String?>(null)
-    val exportProgress: StateFlow<String?> = _exportProgress.asStateFlow()
+    val exportProgress: StateFlow<String?> = ExportService.progress
 
-    suspend fun runExport(opts: ExportOptions): Result<Unit> {
-        exportWorker?.release()
-        val worker = ExportWorker(context)
-        exportWorker = worker
-        _exportProgress.value = "Preparing source"
-        val result = worker.export(opts) { status ->
-            if (exportWorker === worker) _exportProgress.value = status
-        }
-        if (exportWorker === worker) {
-            exportWorker = null
-            _exportProgress.value = null
-        }
-        result.onSuccess { message("Export saved") }
-            .onFailure {
-                val reason = it.message.orEmpty()
-                message(if (reason.equals("Export cancelled", ignoreCase = true)) "Export cancelled"
-                else "Export failed: $reason")
-            }
-        return result
+    fun runExport(opts: ExportOptions) {
+        ExportService.start(context, opts)
     }
 
     fun cancelExport() {
-        exportWorker?.release()
-        exportWorker = null
-        _exportProgress.value = null
+        ExportService.cancel(context)
     }
 
     /** Queue this item and every later item in its folder (alphabetical). */
@@ -684,6 +663,9 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             for (i in 0 until a.length()) decodeScreen(a.optString(i))?.let { navStack.addLast(it) }
         }
 
+        viewModelScope.launch {
+            ExportService.events.collect { message(it) }
+        }
         PlayerHolder.sessionActive = true
         PlayerHolder.registerShell("compose", MainActivity::class.java)
         PlayerHolder.onNext = { next() }
@@ -1223,26 +1205,15 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                     item.uri
                 }
             } else {
-                val direct = runCatching {
-                    val info = BendApi.smbInfo(item.uri)
-                    if ((info.scheme == "http" || info.scheme == "https") &&
-                        info.user.isBlank() && info.pass.isBlank()
-                    ) {
-                        "${info.scheme}://${info.host}${PlayerHolder.nativePath(info)}"
-                    } else null
-                }.getOrNull()
-                if (direct != null) {
-                    direct
-                } else {
-                    // SMB/FTP/authenticated WebDAV: resolve to an opaque native
-                    // token and bridge it through the temporary LAN server.
-                    val streamUrl = resolveNativeStreamUrl(item.uri, replaceActive = false)
-                    if (streamUrl == null) null else {
-                        val token = streamUrl.substringAfter("://", "")
-                        val bridged = castServer.start(streamUrl, name)
-                        if (bridged != null && token.isNotBlank()) castStreamToken = token
-                        bridged
-                    }
+                // Shares (including unauthenticated WebDAV) are resolved to an
+                // opaque native token and bridged through the temporary LAN
+                // server; credentials never enter Kotlin or the cast URL.
+                val streamUrl = resolveNativeStreamUrl(item.uri, TokenScope.EPHEMERAL)
+                if (streamUrl == null) null else {
+                    val token = streamUrl.substringAfter("://", "")
+                    val bridged = castServer.start(streamUrl, name)
+                    if (bridged != null && token.isNotBlank()) castStreamToken = token
+                    bridged
                 }
             }
             if (uri == null) {
@@ -2132,8 +2103,8 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
         return controller.state.value.mediaUrl.takeIf { it.isNotBlank() }
     }
 
-    private suspend fun resolveNativeStreamUrl(uri: String, replaceActive: Boolean): String? =
-        PlayerHolder.resolveNativeStreamUrl(uri, replaceActive)
+    private suspend fun resolveNativeStreamUrl(uri: String, scope: TokenScope): String? =
+        PlayerHolder.resolveNativeStreamUrl(uri, scope)
 
     /**
      * Playback URL for a media item. Network files (SMB, FTP, WebDAV) are
@@ -2143,7 +2114,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
     private suspend fun resolvePlaybackUrl(item: MediaItem): String? {
         PlayerHolder.currentSourceUri = item.uri
         if (!item.viaCore) return item.uri
-        return resolveNativeStreamUrl(item.uri, replaceActive = true)
+        return resolveNativeStreamUrl(item.uri, TokenScope.PLAYBACK)
     }
 
     private fun loadSubtitles(item: MediaItem) {
@@ -2159,7 +2130,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
                     val bestName = BendApi.pickSubtitle(s.subLang, subs.map { it.name })
                     val match = bestName?.let { n -> subs.firstOrNull { it.name == n } }
                     if (match != null) {
-                        resolveNativeStreamUrl(match.uri, replaceActive = false)?.let { url ->
+                        resolveNativeStreamUrl(match.uri, TokenScope.SUBTITLE)?.let { url ->
                             controller.addSubtitle(url, select = true)
                         }
                     }
@@ -2176,7 +2147,7 @@ class AppViewModel(app: Application, private val savedState: SavedStateHandle) :
             return
         }
         viewModelScope.launch {
-            val url = resolveNativeStreamUrl(sub.uri, replaceActive = false)
+            val url = resolveNativeStreamUrl(sub.uri, TokenScope.SUBTITLE)
             if (url == null) {
                 message("Could not open subtitle")
             } else {

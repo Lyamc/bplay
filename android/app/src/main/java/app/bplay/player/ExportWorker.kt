@@ -37,6 +37,10 @@ data class ExportOptions(
     val crop: CropRegion? = null,
     val videoBitrateKbps: Int? = null,
     val audioBitrateKbps: Int = 128,
+    /** Optional exact MediaCodec encoder name; used by device/encoder tests
+     *  to exercise specific software/hardware encoders. Null selects the
+     *  default software-first AVC/HEVC encoder order. */
+    val preferredVideoEncoder: String? = null,
 )
 
 /**
@@ -55,6 +59,10 @@ class ExportWorker(private val context: Context) {
     @Volatile
     private var cancelled = false
 
+    companion object {
+        private const val TAG = "BPlayExport"
+    }
+
     fun release() {
         cancelled = true
     }
@@ -67,6 +75,7 @@ class ExportWorker(private val context: Context) {
         var opened: OpenedSource? = null
         var outputFile: File? = null
         var published = false
+        var stage = "prepare"
         try {
             cancelled = false
             onProgress("Preparing source")
@@ -87,6 +96,7 @@ class ExportWorker(private val context: Context) {
             destination.parentFile?.mkdirs()
             if (destination.exists()) destination.delete()
 
+            stage = "open source"
             val src = openSource(source)
             opened = src
             val ex = src.extractor
@@ -116,6 +126,7 @@ class ExportWorker(private val context: Context) {
             )
 
             if (opts.reencode) {
+                stage = "re-encode"
                 exportTranscoded(
                     ex, videoTrack, videoFormat, audioTrack, audioFormat,
                     opts, startUs, endUs, durationUs, destination, tempFiles, onProgress,
@@ -124,6 +135,7 @@ class ExportWorker(private val context: Context) {
                 if (opts.crop != null && !opts.crop.isFullFrameRequest()) {
                     throw IOException("Cropping requires re-encode to be enabled")
                 }
+                stage = "stream copy"
                 exportCopy(
                     ex, videoTrack, audioTrack, videoFormat,
                     startUs, endUs, durationUs, destination, onProgress,
@@ -136,6 +148,7 @@ class ExportWorker(private val context: Context) {
             opened = null
 
             if (opts.outputUri != null) {
+                stage = "save output"
                 onProgress("Saving")
                 val input = destination
                 val out = runCatching {
@@ -147,6 +160,15 @@ class ExportWorker(private val context: Context) {
             published = true
             Result.success(Unit)
         } catch (e: Throwable) {
+            if (cancelled || e.message.equals("Export cancelled", ignoreCase = true)) {
+                android.util.Log.i(TAG, "export cancelled (${sourceKind(opts.sourceUrl)})")
+            } else {
+                android.util.Log.w(
+                    TAG,
+                    "export failed at $stage (${sourceKind(opts.sourceUrl)}): " +
+                        "${e.javaClass.simpleName}: ${e.message}",
+                )
+            }
             Result.failure(if (e is IOException) e else IOException(e.message ?: "Export failed", e))
         } finally {
             runCatching { opened?.close() }
@@ -172,7 +194,11 @@ class ExportWorker(private val context: Context) {
         tempFiles: MutableList<File>,
         onProgress: (String) -> Unit,
     ) {
-        val transcoder = MediaTranscoder({ cancelled }, onProgress)
+        val transcoder = MediaTranscoder(
+            isCancelled = { cancelled },
+            onProgress = onProgress,
+            preferredVideoEncoder = opts.preferredVideoEncoder,
+        )
         val parts = mutableListOf<File>()
         var baseUs = startUs
         var rotation = 0
@@ -346,6 +372,16 @@ class ExportWorker(private val context: Context) {
         return runCatching { format.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
     }
 
+    private fun sourceKind(source: String): String {
+        val scheme = source.substringBefore("://", "").lowercase(Locale.US)
+        return when {
+            scheme in setOf("smb", "smbs", "ftp", "ftps", "http", "https") -> scheme
+            scheme == "content" -> "content"
+            scheme == "file" || source.startsWith("/") -> "local"
+            else -> "other"
+        }
+    }
+
     private fun isPictureTrack(mime: String): Boolean =
         mime.startsWith("image/") || mime.equals("video/x-mjpeg", true) ||
             mime.equals("video/mjpeg", true)
@@ -378,7 +414,7 @@ class ExportWorker(private val context: Context) {
 
     private suspend fun openShare(source: String): OpenedSource? {
         if (!BendApi.isReady()) return null
-        val streamUrl = PlayerHolder.resolveNativeStreamUrl(source, replaceActive = false)
+        val streamUrl = PlayerHolder.resolveNativeStreamUrl(source, TokenScope.EPHEMERAL)
             ?: return null
         val token = streamUrl.substringAfter("://", "").takeIf { it.isNotBlank() }
         return try {

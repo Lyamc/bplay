@@ -302,19 +302,6 @@ object BendApi {
         }
     }
 
-    suspend fun smbInfo(uri: String): SmbInfo = withContext(Dispatchers.IO) {
-        val o = request("smbinfo\t${clean(uri)}", 8_000)
-        SmbInfo(
-            scheme = o.optString("scheme", "smb"),
-            host = o.optString("host"),
-            share = o.optString("share"),
-            path = o.optString("path"),
-            user = o.str("user").orEmpty(),
-            pass = o.str("pass").orEmpty(),
-            domain = o.str("domain").orEmpty(),
-        )
-    }
-
     suspend fun shares(): List<Share> = withContext(Dispatchers.IO) {
         val o = request("shares.list", 8_000)
         val arr = o.optJSONArray("shares") ?: JSONArray()

@@ -82,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -222,6 +223,7 @@ fun SettingsScreen(vm: AppViewModel) {
             ScrollableTabRow(
                 selectedTabIndex = tab,
                 edgePadding = 8.dp,
+                modifier = Modifier.testTag("settings_tabs"),
                 containerColor = MaterialTheme.colorScheme.background,
                 contentColor = MaterialTheme.colorScheme.primary,
             ) {
@@ -229,6 +231,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     Tab(
                         selected = tab == i,
                         onClick = { tab = i },
+                        modifier = Modifier.testTag("settings_tab_$i"),
                         icon = { Icon(tabIcons[i], contentDescription = name, modifier = Modifier.size(18.dp)) },
                         text = { Text(name) },
                     )

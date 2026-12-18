@@ -1,24 +1,25 @@
 # BPlay architecture
 
-BPlay is a LAN media player with a Bend-first core and a thin Android shell.
-The engine runs in-process inside the app; playback never goes through a child
-process or loopback HTTP for in-app calls.
+BPlay is a LAN media player with a Bend-first in-process engine and an Android
+Kotlin/Compose shell. Playback and engine commands never go through a child
+process or loopback HTTP.
 
 ## Layers
 
 ```
 +---------------------------------------------------------------------+
-| Thin platform shell (Android Kotlin/Compose, Desktop C host)        |
-|  - Surface / ANativeWindow, SAF FD acquisition, lifecycle           |
-|  - renders coalesced UiSnapshot (<= 60 Hz)                          |
+| Android Kotlin/Compose shell (or desktop C host)                     |
+|  - Compose screens, AppViewModel, player state, Android services    |
+|  - Surface / SAF / AudioFocus, MediaCodec export, DLNA casting      |
+|  - audio effects + session Visualizer; renders coalesced snapshots  |
 +---------------------------------+-----------------------------------+
                                   | in-process C ABI / JNI
                                   v
 +---------------------------------------------------------------------+
 | bplay engine (Bend + C effects)                                     |
-|  storage (bdb) - policy modules - network browse - telemetry - viz  |
+|  storage (bdb/WAL) - policy modules - browse/network commands       |
 +---------------------------------+-----------------------------------+
-                                  | Bend C effects (core/effs/)
+                                  | Bend foreign effects (core/effs/)
                                   v
 +---------------------------------------------------------------------+
 | Portable native effects (C11, no Android framework types)           |
@@ -28,12 +29,34 @@ process or loopback HTTP for in-app calls.
 |  stream_dav.c   seekable bpdav:// (HTTP Range, keep-alive)          |
 |  mpv_host.c     direct libmpv C API, event thread, screenshot-raw   |
 |  mpv_jni.c      MpvNative JNI (no MPVLib, no reflection)            |
+|  bplay_jni.c    token registration/remote stream handles            |
 |  tls_jni.c      Android platform TLS for HTTPS WebDAV               |
 |  host_abi.c     bplay_init/dispatch/attach_window/open_fd/shutdown  |
 |  io_buf.c       native byte buffer for bulk transfer                |
 |  net_sys.c      getaddrinfo/TCP/UDP/multicast helpers               |
 +---------------------------------------------------------------------+
 ```
+
+## Layer boundaries in practice
+
+"Bend-first" describes ownership of durable state and shared policy, not a
+claim that every subsystem is written in Bend:
+
+- **Bend owns** the WAL database model, migrations, share metadata and lookup,
+  URI parsing/joining, display names, folder/sort/filter policy, queue/
+  subtitle/lyric parsing, backup serialisation and the cooperative command loop.
+- **Portable C11 owns** protocol and OS-adjacent effects: SMB2/FTP/WebDAV
+  streams, fd streaming, libmpv host/JNI, TLS JNI, the native token table, Bend
+  C effects and engine IPC. No Android framework types appear in `core/effs/`.
+- **Kotlin/Compose owns** interaction and Android platform services: screens,
+  `AppViewModel` orchestration, `MpvController`/`PreviewPlayer` state,
+  MediaCodec export (`ExportWorker`/`MediaTranscoder`/`ExportService`), DLNA
+  casting (`CastController`/`LocalCastServer`), `AudioTap`/`AudioEffects`,
+  foreground services and SAF integration.
+
+The legacy `core/serve.bend` + `core/main.bend` reference HTTP server remains
+for desktop experiments and compatibility tests only; the Android app does not
+start it and there is no loopback core API.
 
 ## Pure Bend modules
 
@@ -119,8 +142,9 @@ opaque token to the share credentials in an in-memory table:
   offset;
 - sessions are pooled by `(host, port, share, user, domain, pass)` with a 60 s
   idle TTL and reconnect-on-error;
-- URLs contain only the token; credentials are never placed in the URL and are
-  revoked when playback stops.
+- URLs contain only the token; credentials are never placed in the URL. Token
+  release is scope-aware (playback/subtitle/ephemeral) so a playback switch
+  does not invalidate a cast, cover-art or export stream.
 
 ### `bpfd://<fd>`
 
@@ -183,22 +207,32 @@ the next sync frame at/after the requested start; timestamps are rebased to
 zero). When re-encode is enabled, `MediaTranscoder` decodes video and audio
 with `MediaCodec`, copies cropped video frames through flexible YUV `Image`
 buffers, encodes H.264 (falling back to HEVC) and AAC-LC, and combines the
-temporary encoded tracks into the final MP4. Network-share sources are opened
-through a seekable `MediaDataSource` backed by `NativeSmbStream` stream handles
-with a 512 KiB read-ahead window (token released when export closes), so
-credentials never enter a URL, no local HTTP server is needed, and sequential
-extractor reads do not reset the native stream pipeline. Output is written to a
-cache file and then copied into the SAF destination URI. The bundled
-libavcodec is decoder-only (`--disable-muxers --disable-encoders
---disable-filters`), so mpv encoding/crop is not used.
+temporary encoded tracks into the final MP4. `preferredVideoEncoder` lets
+instrumented tests force each software/hardware encoder exposed by a device.
+Network-share sources are opened through a seekable `MediaDataSource` backed by
+`NativeSmbStream` stream handles with a 512 KiB read-ahead window (an ephemeral
+token released when export closes), so credentials never enter a URL, no local
+HTTP server is needed, and sequential extractor reads do not reset the native
+stream pipeline. Output is written to a cache file and then copied into the SAF
+destination URI. Exports run inside `ExportService` (foreground `dataSync`
+service with a progress/cancel notification) so leaving the Activity does not
+cancel the job; failures log the stage and source scheme under `BPlayExport`
+without source paths or credentials. The bundled libavcodec is decoder-only
+(`--disable-muxers --disable-encoders --disable-filters`), so mpv encoding/crop
+is not used.
 
 `LocalCastServer` exposes local file/content media and opaque native stream
 tokens (`bpsmb://`/`bpftp://`/`bpdav://`) through an ephemeral, random-path HTTP
-server with Range support. `NativeSmbStream.openStream/read/seek/size/close`
+server with Range support. It serves at most four clients concurrently, tracks
+active sockets and closes the listener, active client sockets and request pool
+on `stop()` (ending in-progress renderer transfers); 416 responses include
+`Content-Range: bytes */size`. `NativeSmbStream.openStream/read/seek/size/close`
 reuse the existing stream callback implementations without an mpv handle; the
 same loopback-only server path lets cover art read embedded pictures from LAN
-share audio. Direct unauthenticated HTTP(S) cast items are passed straight to
-the renderer. Selected renderer UDN is persisted in settings.
+share audio. Non-share direct HTTP(S) media URLs are passed straight to the
+renderer; share-library items are bridged through an ephemeral native token
+URL whose token lives until the cast session stops. Selected renderer UDN is
+persisted in settings.
 
 ## UI shells
 
@@ -227,7 +261,17 @@ bend PROOF.bend --verdict        # proven-kernel recheck when bendtt is installe
 .\build.ps1 -Check               # proofs + local tests + Compose debug APK
 .\build.ps1 -Check -Sdf          # proofs + local tests + SDF debug APK
 .\build.ps1 -NativeSmoke         # desktop engine-loop smoke test
+.\tools\android_smoke.ps1        # on-device settings smoke + encoder matrix
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the Bend proofs/core tests and
+the Android JVM test suite. The JVM suite includes pure `TokenLedger` and
+autofill-domain tests plus a Robolectric Compose `SettingsSmokeTest` that opens
+and asserts every Settings tab (catching composition/scroll crashes without a
+device). `tools/android_smoke.ps1` runs the instrumented
+`SettingsDeviceSmokeTest` and `ExportTranscoderTest` on a connected device; the
+latter forces every AVC/HEVC encoder exposed by the device through
+crop/trim/encode and validates the remuxed MP4.
 
 Every local test module uses `core/testing.bend` assertions and exits non-zero
 on mismatch. `core/domain.bend`, `core/uri.bend`, `core/telemetry.bend` and
@@ -236,10 +280,16 @@ the other pure policy modules are `@unsafe`-free.
 ## Security model
 
 - No credentials in playback URLs, UI state, logs or backups; URLs carry an
-  opaque token revoked on stop.
+  opaque token revoked on stop. Token ownership is split into playback,
+  subtitle and ephemeral (cast/export/cover-art) scopes so playback switches
+  revoke only the playback stream and its subtitles.
 - Share passwords are encrypted at rest in `bplay.wal`; the key lives in the
-  app-private `files/core/bplay.key` protected by the Android sandbox. Secrets
-  cross the native token table in memory only.
+  app-private `files/core/bplay.key` protected by the Android sandbox. For
+  stream resolution, the Bend `smbinfo` JSON is parsed and registered inside
+  `bplay_jni.c`; the saved password never crosses into Kotlin strings or UI
+  state, and only the opaque stream URL is returned over JNI. (The add/edit
+  share form still submits the user-typed password to the engine store and
+  test command, as required.)
 - Cleartext HTTP remains enabled for LAN WebDAV/DLNA and local media; HTTPS
   uses system trust anchors only.
 - Path joins reject `..` and backslash traversal (`core/uri.bend`,

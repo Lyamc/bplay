@@ -452,7 +452,7 @@ private suspend fun loadCoverViaBridge(
 ): ImageBitmap? {
     if (!app.bplay.data.BendApi.isReady()) return null
     val streamUrl = runCatching {
-        app.bplay.player.PlayerHolder.resolveNativeStreamUrl(url, replaceActive = false)
+        app.bplay.player.PlayerHolder.resolveNativeStreamUrl(url, app.bplay.player.TokenScope.EPHEMERAL)
     }.getOrNull() ?: return null
     val token = streamUrl.substringAfter("://", "")
     val name = android.net.Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: "cover"

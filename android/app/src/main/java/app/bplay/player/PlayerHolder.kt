@@ -4,9 +4,9 @@ import android.content.Context
 import app.bplay.MainActivity
 import app.bplay.data.AppPrefs
 import app.bplay.data.BendApi
-import app.bplay.data.SmbInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Collections
-import java.util.Locale
 
 /**
  * Process-wide playback owner shared by [PlaybackService] and both UI shells
@@ -46,9 +46,9 @@ object PlayerHolder {
     @Volatile
     var onPip: (() -> Unit)? = null
 
-    private val tokenLock = Any()
-    private var activeToken: String? = null
-    private val subtitleTokens = mutableListOf<String>()
+    private val tokens = TokenLedger { token ->
+        runCatching { NativeSmbStream.revokeToken(token) }
+    }
 
     fun registerShell(name: String, targetActivity: Class<*>? = null) {
         activeShells.add(name)
@@ -80,116 +80,51 @@ object PlayerHolder {
 
     /**
      * Resolve a share-backed URI (`smb://`, `ftp://`, `ftps://`, `http://`,
-     * `https://`) into an opaque native libmpv stream token (`bpsmb://`,
-     * `bpftp://`, `bpdav://`). Credentials stay inside the native token table
-     * and never appear in any URL.
+     * `https://`) into an opaque native stream token (`bpsmb://`, `bpftp://`,
+     * `bpdav://`).
+     *
+     * The engine's share credentials are resolved and registered inside the
+     * native library; this method only receives the token URL. Ownership is
+     * tracked per [TokenScope] so playback switches revoke only playback and
+     * subtitle tokens, leaving cast/export/cover-art tokens alive until their
+     * owner releases them.
      */
-    suspend fun resolveNativeStreamUrl(uri: String, replaceActive: Boolean): String? {
-        if (!BendApi.isReady()) return null
-        val scheme = uri.substringBefore("://", "").lowercase(Locale.US)
-        return try {
-            val info = BendApi.smbInfo(uri)
-            when (scheme) {
-                "smb", "smbs" -> {
-                    val (host, port) = splitHostPort(info.host, 445)
-                    val token = "smb" + System.nanoTime().toString(36)
-                    val rc = NativeSmbStream.addToken(
-                        token, host, port, info.share, info.path,
-                        info.user, info.pass, info.domain,
-                    )
-                    if (rc != 0) error("native token registration failed: $rc")
-                    recordToken(token, replaceActive)
-                    "bpsmb://$token"
-                }
-
-                "ftp", "ftps" -> {
-                    val (host, port) = splitHostPort(info.host, if (scheme == "ftps") 990 else 21)
-                    val token = "ftp" + System.nanoTime().toString(36)
-                    val rc = NativeSmbStream.addFtpToken(
-                        token, host, port, nativePath(info),
-                        info.user, info.pass, scheme == "ftps" || info.scheme == "ftps",
-                    )
-                    if (rc != 0) error("native FTP token registration failed: $rc")
-                    recordToken(token, replaceActive)
-                    "bpftp://$token"
-                }
-
-                "http", "https" -> {
-                    val (host, port) = splitHostPort(info.host, if (scheme == "https") 443 else 80)
-                    val token = "dav" + System.nanoTime().toString(36)
-                    val rc = NativeSmbStream.addDavToken(
-                        token, host, port, nativePath(info),
-                        info.user, info.pass, scheme == "https",
-                    )
-                    if (rc != 0) error("native WebDAV token registration failed: $rc")
-                    recordToken(token, replaceActive)
-                    "bpdav://$token"
-                }
-
-                else -> null
-            }
+    suspend fun resolveNativeStreamUrl(
+        uri: String,
+        scope: TokenScope,
+    ): String? = withContext(Dispatchers.IO) {
+        if (!BendApi.isReady()) return@withContext null
+        val url = try {
+            NativeSmbStream.resolveShareToken(uri)
         } catch (e: Exception) {
-            android.util.Log.w("PlayerHolder", "resolveNativeStreamUrl failed: ${e.message}", e)
+            android.util.Log.w("PlayerHolder", "resolveNativeStreamUrl failed: ${e.javaClass.simpleName}")
             null
-        }
+        } ?: return@withContext null
+        val token = url.substringAfter("://", "")
+        if (token.isBlank()) return@withContext null
+        tokens.record(token, scope)
+        url
     }
 
-    private fun recordToken(token: String, replaceActive: Boolean) {
-        synchronized(tokenLock) {
-            if (replaceActive) {
-                revokeTokensLocked()
-                activeToken = token
-            } else {
-                subtitleTokens.add(token)
-            }
-        }
-    }
-
+    /** Revoke active playback and its subtitle streams. Ephemeral tokens owned
+     *  by cast/export/cover-art work are intentionally untouched. */
     fun revokeTokens() {
-        synchronized(tokenLock) {
-            revokeTokensLocked()
-        }
+        tokens.revokePlayback()
     }
 
-    /** Drop one ephemeral token (cover-art reader/cast bridge) without
-     *  touching the active playback stream. */
+    /** Drop one token regardless of owner. Safe when already revoked. */
     fun releaseToken(token: String) {
-        if (token.isBlank()) return
-        synchronized(tokenLock) {
-            var found = false
-            if (activeToken == token) {
-                activeToken = null
-                found = true
-            }
-            if (subtitleTokens.remove(token)) found = true
-            if (found) runCatching { NativeSmbStream.revokeToken(token) }
-        }
+        tokens.release(token)
     }
 
-    private fun revokeTokensLocked() {
-        activeToken?.let { runCatching { NativeSmbStream.revokeToken(it) } }
-        activeToken = null
-        subtitleTokens.forEach { runCatching { NativeSmbStream.revokeToken(it) } }
-        subtitleTokens.clear()
-    }
-
-    internal fun nativePath(info: SmbInfo): String {
-        val base = info.path.trimStart('/')
-        return if (info.share.isBlank()) "/" + base else "/" + info.share + "/" + base
-    }
-
-    private fun splitHostPort(raw: String, defaultPort: Int): Pair<String, Int> {
-        val cut = raw.lastIndexOf(':')
-        if (cut > 0) {
-            val port = raw.substring(cut + 1).toIntOrNull()
-            if (port != null && port in 1..65535) return raw.substring(0, cut) to port
-        }
-        return raw to defaultPort
+    /** Revoke every outstanding token; used when the player itself is released. */
+    fun revokeAllTokens() {
+        tokens.revokeAll()
     }
 
     fun release() {
         synchronized(this) {
-            revokeTokens()
+            tokens.revokeAll()
             currentSourceUri = ""
             instance?.release()
             instance = null

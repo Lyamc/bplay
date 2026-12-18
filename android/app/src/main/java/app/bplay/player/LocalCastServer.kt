@@ -2,7 +2,6 @@ package app.bplay.player
 
 import android.content.Context
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
@@ -14,20 +13,31 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.nio.channels.FileChannel
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * Tiny temporary LAN HTTP server used only to hand local files/content or a
  * native stream token (`bpsmb://`, `bpftp://`, `bpdav://`) to a DLNA/UPnP
  * renderer. It binds an ephemeral port and serves a random, unguessable path;
  * credentials never appear in the URL. Stopped when casting stops or the app
- * closes it.
+ * closes it, and stopping closes active client sockets and the request pool.
  */
 class LocalCastServer(private val context: Context) {
 
+    private val lifecycleLock = Any()
+    private val activeClients: MutableSet<Socket> =
+        Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
+    @Volatile
+    private var running = false
     private var server: ServerSocket? = null
     private var worker: Thread? = null
+    private var clients: ExecutorService? = null
     @Volatile
     private var token: String = ""
     @Volatile
@@ -51,38 +61,95 @@ class LocalCastServer(private val context: Context) {
             return null
         }
         val newToken = UUID.randomUUID().toString().replace("-", "")
-        server = socket
-        token = newToken
-        sourceUri = uri
-        sourceName = name?.takeIf { it.isNotBlank() } ?: displayName(uri).ifBlank { "media" }
-        val encoded = Uri.encode(sourceName)
+        val newName = name?.takeIf { it.isNotBlank() } ?: displayName(uri).ifBlank { "media" }
+        val pool = Executors.newFixedThreadPool(MAX_CLIENTS) { runnable ->
+            Thread(runnable, "bplay-cast-client").apply { isDaemon = true }
+        }
+        val thread = Thread({ acceptLoop(socket, newToken) }, "bplay-cast-server").apply {
+            isDaemon = true
+        }
+        synchronized(lifecycleLock) {
+            server = socket
+            token = newToken
+            sourceUri = uri
+            sourceName = newName
+            clients = pool
+            worker = thread
+            running = true
+        }
+        val encoded = Uri.encode(newName)
         val port = socket.localPort
         val url = "http://$ip:$port/cast/$newToken/$encoded"
-        worker = Thread({ acceptLoop(socket, newToken) }, "bplay-cast-server").apply {
-            isDaemon = true
-            start()
-        }
+        thread.start()
         return url
     }
 
     fun stop() {
-        val s = server
-        server = null
-        token = ""
-        sourceUri = ""
-        sourceName = ""
-        runCatching { s?.close() }
-        worker = null
+        val oldServer: ServerSocket?
+        val oldClients: ExecutorService?
+        val oldWorker: Thread?
+        synchronized(lifecycleLock) {
+            running = false
+            oldServer = server
+            oldClients = clients
+            oldWorker = worker
+            server = null
+            clients = null
+            worker = null
+            token = ""
+            sourceUri = ""
+            sourceName = ""
+        }
+        runCatching { oldServer?.close() }
+        activeClients.toList().forEach { runCatching { it.close() } }
+        activeClients.clear()
+        oldClients?.shutdownNow()
+        if (oldWorker != null && oldWorker !== Thread.currentThread()) {
+            runCatching { oldWorker.join(STOP_JOIN_MS) }
+            // If a handler is stuck in a slow network read, interrupt the pool
+            // threads once more; they are daemon threads and close their source
+            // in their finally block when the read returns.
+            runCatching { oldClients?.awaitTermination(50, TimeUnit.MILLISECONDS) }
+        }
     }
 
     private fun acceptLoop(socket: ServerSocket, activeToken: String) {
-        while (!socket.isClosed) {
+        while (running && !socket.isClosed) {
             val client = try {
                 socket.accept()
             } catch (_: IOException) {
                 break
             }
-            runCatching { handleClient(client, activeToken) }
+            if (!running) {
+                runCatching { client.close() }
+                break
+            }
+            val pool = synchronized(lifecycleLock) { clients }
+            if (pool == null || pool.isShutdown) {
+                runCatching { client.close() }
+                break
+            }
+            try {
+                pool.execute { handleTrackedClient(client, activeToken) }
+            } catch (_: RejectedExecutionException) {
+                runCatching { client.close() }
+            }
+        }
+    }
+
+    private fun handleTrackedClient(client: Socket, activeToken: String) {
+        if (!running) {
+            runCatching { client.close() }
+            return
+        }
+        activeClients.add(client)
+        try {
+            handleClient(client, activeToken)
+        } catch (_: Exception) {
+            // Renderer disconnects, stop(), or a network error; socket cleanup
+            // happens below and source.use closes the native/file handle.
+        } finally {
+            activeClients.remove(client)
             runCatching { client.close() }
         }
     }
@@ -125,7 +192,7 @@ class LocalCastServer(private val context: Context) {
             val size = src.size
             val range = if (size >= 0) parseRange(rangeHeader, size) else null
             if (range == INVALID_RANGE) {
-                respondText(client.getOutputStream(), 416, "Range not satisfiable")
+                respondRangeNotSatisfiable(client.getOutputStream(), size)
                 return
             }
             val start: Long
@@ -159,7 +226,7 @@ class LocalCastServer(private val context: Context) {
             src.seek(start)
             var remaining = if (size >= 0) length else -1L
             val buf = ByteArray(64 * 1024)
-            while (remaining != 0L) {
+            while (remaining != 0L && running) {
                 val want = if (remaining < 0) buf.size else minOf(buf.size.toLong(), remaining).toInt()
                 val n = src.read(buf, 0, want)
                 if (n <= 0) break
@@ -287,6 +354,16 @@ class LocalCastServer(private val context: Context) {
         }
     }
 
+    private fun respondRangeNotSatisfiable(out: OutputStream, size: Long) {
+        val body = "Range not satisfiable".toByteArray(Charsets.UTF_8)
+        val range = if (size >= 0) "Content-Range: bytes */$size\r\n" else ""
+        val head = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Type: text/plain\r\n" +
+            range + "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        out.write(head.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
     private fun respondText(out: OutputStream, status: Int, message: String) {
         val body = message.toByteArray(Charsets.UTF_8)
         val reason = when (status) {
@@ -340,5 +417,7 @@ class LocalCastServer(private val context: Context) {
 
     companion object {
         private val INVALID_RANGE = -1L to -1L
+        private const val MAX_CLIENTS = 4
+        private const val STOP_JOIN_MS = 750L
     }
 }

@@ -1,0 +1,65 @@
+﻿name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BEND_NO_TELEMETRY: "1"
+
+jobs:
+  core:
+    name: Bend proofs and core tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bend
+        run: |
+          curl -fsSL https://bend-lang.com/install.sh | sh
+          echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
+      - name: Verify proofs
+        run: |
+          bend PROOF.bend --check-only
+          bend PROOF.bend
+      - name: Run core tests
+        run: |
+          for t in t_chan t_domain t_uri t_display t_lrc t_telemetry t_range \
+                   t_db t_backup t_queue t_subs t_cruise t_browse t_engine \
+                   t_store_db t_migrate t_wal_format t_engine_cmd t_engine_browse \
+                   t_metadata t_thumbs t_discovery t_viz t_library t_filenames \
+                   t_utf8 t_util t_crypto t_store; do
+            echo "== $t"
+            bend "core/$t.bend"
+          done
+
+  android:
+    name: Android build and smoke tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android platform
+        shell: pwsh
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Verify vendored native inputs
+        shell: pwsh
+        run: |
+          $bad = Get-Content vendor/native/SHA256SUMS | ForEach-Object {
+            $h, $p = $_ -split '  ', 2
+            (Get-FileHash $p -Algorithm SHA256).Hash.ToLower() -ne $h
+          } | Where-Object { $_ }
+          if ($bad) { throw "vendor/native checksum mismatch" }
+      - name: JVM tests and Settings-tab smoke test
+        working-directory: android
+        shell: pwsh
+        run: |
+          ./gradlew.bat :app:testComposeDebugUnitTest :app:compileSdfDebugKotlin --console=plain
+      - name: Build Compose debug APK
+        working-directory: android
+        shell: pwsh
+        run: ./gradlew.bat :app:assembleComposeDebug --console=plain

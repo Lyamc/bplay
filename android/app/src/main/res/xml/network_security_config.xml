@@ -2,15 +2,20 @@
 <!--
   Network security policy for bplay.
 
-  Cleartext (HTTP) remains permitted because this is a LAN media player: the
-  local core is reached at http://127.0.0.1, DLNA renderers are HTTP-only by
-  specification, and LAN media shares (SMB/FTP/WebDAV) may be configured over
-  plain HTTP. Android's Network Security Config matches hostnames, not IP
-  ranges or ports, so it cannot restrict cleartext to a private subnet.
+  Cleartext (HTTP) remains permitted because this is a LAN media player:
+  DLNA/UPnP renderers are HTTP-only by specification, LAN shares (SMB/FTP/
+  WebDAV) may be configured over plain HTTP, and temporary cast/cover-art
+  bridge URLs are loopback or LAN HTTP. The Bend core is in-process and does
+  not expose a loopback HTTP API. Android's Network Security Config matches
+  hostnames, not IP ranges or ports, so it cannot restrict cleartext to a
+  private subnet.
 
   The effective controls are therefore:
-    * a per-install bearer token gating every core API request (core/main.bend)
-    * URL allowlisting for all outbound fetches (data/NetworkSafety.kt)
+    * URL allowlisting for outbound metadata fetches (data/NetworkSafety.kt)
+    * per-token opaque native stream handles for credentials; no passwords
+      in URLs, UI state, logs or backups
+    * temporary cast/cover bridges bound to a random capability path and
+      closed with their active sockets when stopped
     * system-only trust anchors below, so a user-installed CA cannot intercept
       the HTTPS connections that ARE used (metadata, shader downloads)
 -->

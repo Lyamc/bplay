@@ -174,11 +174,11 @@ class MpvNative private constructor(context: Context) {
     }
 
     companion object {
-        init {
-            System.loadLibrary("bplay_engine")
-        }
+        private val nativeLoaded: Boolean =
+            runCatching { System.loadLibrary("bplay_engine") }.isSuccess
 
         fun create(context: Context): MpvNative {
+            if (!nativeLoaded) throw IllegalStateException("bplay_engine native library is unavailable")
             val lib = MpvNative(context.applicationContext)
             if (!lib.isCreated) throw IllegalStateException("mpv_create failed")
             return lib
