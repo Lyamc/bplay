@@ -444,20 +444,34 @@ class ExportWorker(private val context: Context) {
      * (`bpsmb://`, `bpftp://`, `bpdav://`). Supports arbitrary positioned reads
      * so MP4/MKV index seeking works over SMB/FTP/WebDAV without exposing a
      * local HTTP server or credentials.
+     *
+     * A read-ahead window avoids resetting the native stream pipeline on every
+     * small sequential extractor read; only reads that leave the window seek.
      */
     private class NativeMediaDataSource(uri: String) : MediaDataSource() {
         private val lock = Any()
         private var handle: Long = NativeSmbStream.openStream(uri)
+        private val window = ByteArray(WINDOW_BYTES)
+        private var windowStart = -1L
+        private var windowLength = 0
+        private var streamPos = 0L
+        private var cachedSize = -2L
 
         init {
             if (handle == 0L) throw IOException("Could not open network stream")
         }
 
-        override fun getSize(): Long = synchronized(lock) {
-            if (handle == 0L) return -1L
-            val size = runCatching { NativeSmbStream.streamSize(handle) }.getOrDefault(-1L)
-            if (size > 0L) size else -1L
+        private fun sizeLocked(): Long {
+            if (cachedSize == -2L) {
+                val size = if (handle == 0L) -1L else {
+                    runCatching { NativeSmbStream.streamSize(handle) }.getOrDefault(-1L)
+                }
+                cachedSize = if (size > 0L) size else -1L
+            }
+            return cachedSize
         }
+
+        override fun getSize(): Long = synchronized(lock) { sizeLocked() }
 
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
             synchronized(lock) {
@@ -465,18 +479,52 @@ class ExportWorker(private val context: Context) {
                 if (h == 0L) return -1
                 if (size <= 0) return 0
                 if (position < 0L) return -1
-                val seek = runCatching { NativeSmbStream.streamSeek(h, position) }.getOrDefault(-1L)
-                if (seek < 0L) return -1
-                var total = 0
-                while (total < size) {
-                    val n = runCatching {
-                        NativeSmbStream.streamRead(h, buffer, offset + total, size - total)
-                    }.getOrDefault(-1)
-                    if (n <= 0) break
-                    total += n
+                val totalSize = sizeLocked()
+                if (totalSize >= 0L && position >= totalSize) return -1
+                var done = 0
+                while (done < size) {
+                    val cur = position + done
+                    if (totalSize >= 0L && cur >= totalSize) break
+                    if (cur < windowStart || cur >= windowStart + windowLength) {
+                        if (!fillWindow(h, cur, totalSize)) break
+                    }
+                    val avail = windowStart + windowLength - cur
+                    if (avail <= 0L) break
+                    val take = minOf((size - done).toLong(), avail).toInt()
+                    System.arraycopy(
+                        window, (cur - windowStart).toInt(), buffer, offset + done, take,
+                    )
+                    done += take
                 }
-                if (total > 0) total else -1
+                if (done > 0) done else -1
             }
+
+        private fun fillWindow(h: Long, position: Long, totalSize: Long): Boolean {
+            if (totalSize >= 0L && position >= totalSize) return false
+            if (streamPos != position) {
+                val seek = runCatching { NativeSmbStream.streamSeek(h, position) }.getOrDefault(-1L)
+                if (seek < 0L) return false
+                streamPos = position
+            }
+            val want = if (totalSize >= 0L) {
+                minOf(WINDOW_BYTES.toLong(), totalSize - position).toInt()
+            } else {
+                WINDOW_BYTES
+            }
+            if (want <= 0) return false
+            var got = 0
+            while (got < want) {
+                val n = runCatching {
+                    NativeSmbStream.streamRead(h, window, got, want - got)
+                }.getOrDefault(-1)
+                if (n <= 0) break
+                got += n
+            }
+            windowStart = position
+            windowLength = got
+            streamPos = position + got
+            return got > 0
+        }
 
         override fun close() {
             synchronized(lock) {
@@ -484,6 +532,10 @@ class ExportWorker(private val context: Context) {
                 handle = 0L
                 if (h != 0L) runCatching { NativeSmbStream.streamClose(h) }
             }
+        }
+
+        private companion object {
+            const val WINDOW_BYTES = 512 * 1024
         }
     }
 }

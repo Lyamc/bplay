@@ -185,11 +185,12 @@ with `MediaCodec`, copies cropped video frames through flexible YUV `Image`
 buffers, encodes H.264 (falling back to HEVC) and AAC-LC, and combines the
 temporary encoded tracks into the final MP4. Network-share sources are opened
 through a seekable `MediaDataSource` backed by `NativeSmbStream` stream handles
-(token released when export closes), so credentials never enter a URL and no
-local HTTP server is needed. Output is written to a cache file and then copied
-into the SAF destination URI. The bundled libavcodec is decoder-only
-(`--disable-muxers --disable-encoders --disable-filters`), so mpv encoding/crop
-is not used.
+with a 512 KiB read-ahead window (token released when export closes), so
+credentials never enter a URL, no local HTTP server is needed, and sequential
+extractor reads do not reset the native stream pipeline. Output is written to a
+cache file and then copied into the SAF destination URI. The bundled
+libavcodec is decoder-only (`--disable-muxers --disable-encoders
+--disable-filters`), so mpv encoding/crop is not used.
 
 `LocalCastServer` exposes local file/content media and opaque native stream
 tokens (`bpsmb://`/`bpftp://`/`bpdav://`) through an ephemeral, random-path HTTP
