@@ -7,29 +7,55 @@ import android.view.View
 import android.view.ViewStructure
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import android.widget.FrameLayout
+import java.util.Locale
 
 /**
- * An EditText that reports [webDomain] to the autofill framework. Compose's
- * own text fields only expose the app package id, so password managers such as
- * Bitwarden offer credentials for this app instead of for the host the user
- * typed. A native view can override the autofill structure and add a web
- * domain, which is what those managers match against.
+ * Builds the web-style URI a password manager matches against a share's server
+ * address. The address field is a bare hostname or IP, so the autofill domain
+ * is exposed as `http://<host>` (or `https://<host>` for TLS-capable schemes).
+ * Returns null when no address has been entered yet.
  */
-private class DomainEditText(context: Context) : EditText(context) {
+internal fun autofillWebDomain(host: String, scheme: String): String? {
+    var raw = host.trim()
+    if (raw.isEmpty()) return null
+    var parsedScheme = scheme.trim().lowercase(Locale.US)
+    val schemeSeparator = raw.indexOf("://")
+    if (schemeSeparator > 0) {
+        val explicit = raw.substring(0, schemeSeparator).lowercase(Locale.US)
+        if (explicit in SUPPORTED_WEB_SCHEMES) parsedScheme = explicit
+        raw = raw.substring(schemeSeparator + 3)
+    }
+    raw = raw.substringBefore('/').substringBefore('?').substringBefore('#')
+    if ('@' in raw) raw = raw.substringAfterLast('@')
+    raw = raw.trim().trimEnd('.')
+    if (raw.startsWith('[') && raw.endsWith(']')) raw = raw.substring(1, raw.length - 1)
+    if (raw.isEmpty() || raw.any(Char::isWhitespace)) return null
+
+    // If a host:port was pasted into the address field, strip the port for
+    // IPv4/hostnames. A bare IPv6 literal has multiple colons and no dots.
+    var hostPart = raw.lowercase(Locale.US)
+    if (hostPart.contains(':') && '.' in hostPart) hostPart = hostPart.substringBefore(':')
+    val authority = if (hostPart.contains(':')) "[$hostPart]" else hostPart
+
+    val webScheme = if (parsedScheme == "https" || parsedScheme == "ftps") "https" else "http"
+    return "$webScheme://$authority"
+}
+
+private val SUPPORTED_WEB_SCHEMES = setOf(
+    "smb", "smbs", "ftp", "ftps", "http", "https",
+)
+
+/**
+ * Native EditText that reports a web domain to the Autofill framework.
+ *
+ * Compose's virtual autofill structure only includes Compose text fields and
+ * omits real AndroidView children, so the share form is rendered with native
+ * views. Exposing the domain on the field node (and its container) lets password
+ * managers offer credentials for the server address instead of the app package.
+ */
+internal class DomainEditText(context: Context) : EditText(context) {
     var webDomain: String? = null
-    var isPasswordField: Boolean = false
 
     init {
         setBackground(null)
@@ -37,6 +63,22 @@ private class DomainEditText(context: Context) : EditText(context) {
         setHintTextColor(android.graphics.Color.argb(140, 0xE8, 0xEA, 0xED))
         textSize = 15f
         setPadding(0, 4, 0, 4)
+        isSingleLine = true
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+    }
+
+    fun configureCredential(password: Boolean) {
+        if (password) {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            imeOptions = EditorInfo.IME_ACTION_DONE
+        } else {
+            inputType = InputType.TYPE_CLASS_TEXT
+            transformationMethod = null
+            setAutofillHints(View.AUTOFILL_HINT_USERNAME)
+            imeOptions = EditorInfo.IME_ACTION_NEXT
+        }
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
     }
 
@@ -47,56 +89,18 @@ private class DomainEditText(context: Context) : EditText(context) {
 }
 
 /**
- * Compose wrapper around a native EditText that carries the current share host
- * as its autofill web domain. [onValueChange] receives the full edited text.
+ * Autofill-aware wrapper for a credential field. The container node also
+ * carries the web domain so services that inspect a form container see it.
  */
-@Composable
-fun AutofillTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    webDomain: String?,
-    password: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val outline = MaterialTheme.colorScheme.outline
-    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(modifier = modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = labelColor)
-        AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, SolidColor(outline), RoundedCornerShape(4.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            factory = { ctx ->
-                DomainEditText(ctx).apply {
-                    if (password) {
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                        transformationMethod = PasswordTransformationMethod.getInstance()
-                        setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
-                        imeOptions = EditorInfo.IME_ACTION_DONE
-                    } else {
-                        inputType = InputType.TYPE_CLASS_TEXT
-                        setAutofillHints(View.AUTOFILL_HINT_USERNAME)
-                        imeOptions = EditorInfo.IME_ACTION_NEXT
-                    }
-                    addTextChangedListener(object : android.text.TextWatcher {
-                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                            onValueChange(s?.toString().orEmpty())
-                        }
-                        override fun afterTextChanged(s: android.text.Editable?) {}
-                    })
-                }
-            },
-            update = { field ->
-                field.webDomain = webDomain
-                field.isPasswordField = password
-                if (field.text?.toString() != value) {
-                    field.setText(value)
-                    field.setSelection(field.text?.length ?: 0)
-                }
-            },
-        )
+internal class AutofillContainer(context: Context) : FrameLayout(context) {
+    var webDomain: String? = null
+
+    init {
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+    }
+
+    override fun dispatchProvideAutofillStructure(structure: ViewStructure, flags: Int) {
+        super.dispatchProvideAutofillStructure(structure, flags)
+        webDomain?.let { runCatching { structure.setWebDomain(it) } }
     }
 }
